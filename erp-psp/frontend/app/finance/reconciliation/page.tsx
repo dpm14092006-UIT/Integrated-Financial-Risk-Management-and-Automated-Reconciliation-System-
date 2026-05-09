@@ -1,53 +1,41 @@
 "use client";
 
-import { Check, Dot, RefreshCw, Upload, X, AlertCircle } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { useRouter } from "next/navigation";
 
-import ManualMatchDrawer from "../../../components/finance/ManualMatchDrawer";
-import { PartialMatchModal } from "../../../components/finance/PartialMatchModal";
-import { Chip } from "../../../components/ui/Chip";
-import { Button } from "../../../components/ui/Button";
-import {
-  arService,
-  apService,
-  reconciliationService,
-  type Invoice,
-  type Bill,
-} from "../../../lib/services";
 import {
   useImportStatement,
   useReconciliationItems,
-  type MatchStatus,
   type ReconciliationItem,
 } from "../../../hooks/useReconciliation";
+import { reconciliationService } from "../../../lib/services";
 import { formatVND, formatUSD } from "../../../lib/formatters";
-import { cn } from "../../../lib/cn";
-import type { Transaction } from "../../../hooks/useManualMatch";
 
-type ReconTabStatus = "UNMATCHED" | "PARTIAL" | "MATCHED";
+type Tab = "UNMATCHED" | "PARTIAL" | "MATCHED" | "REJECTED";
 
-const TABS: Array<{ key: ReconTabStatus; label: string; tone: "danger" | "warn" | "ok" }> = [
-  { key: "UNMATCHED", label: "Unmatched", tone: "danger" },
-  { key: "PARTIAL", label: "Partial", tone: "warn" },
-  { key: "MATCHED", label: "Completed", tone: "ok" },
+const TABS: { key: Tab; label: string; bdClass?: string }[] = [
+  { key: "UNMATCHED", label: "Unmatched", bdClass: "red" },
+  { key: "PARTIAL", label: "Partial match", bdClass: "warn" },
+  { key: "MATCHED", label: "Đã khớp" },
+  { key: "REJECTED", label: "Đã reject" },
 ];
 
-export default function FinanceReconciliationPage() {
-  const [active, setActive] = useState<ReconTabStatus>("UNMATCHED");
-  const [bankFilter, setBankFilter] = useState<string>("ALL");
+export default function WorklistPage() {
+  const router = useRouter();
+  const [activeTab, setActiveTab] = useState<Tab>("UNMATCHED");
   const [search, setSearch] = useState("");
-  const [partialItem, setPartialItem] = useState<ReconciliationItem | null>(null);
-  const [manualItem, setManualItem] = useState<ReconciliationItem | null>(null);
+  const [bankFilter, setBankFilter] = useState("Tất cả · 3");
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
-  const { data: items = [], isLoading } = useReconciliationItems(active);
+  const { data: items = [], isLoading } = useReconciliationItems(activeTab === "REJECTED" ? "UNMATCHED" : activeTab);
   const { data: allCounts } = useQuery({
     queryKey: ["reconciliation", "ALL"],
     queryFn: () => reconciliationService.listResults({}),
   });
 
   const counts = useMemo(() => {
-    const buckets: Record<ReconTabStatus, number> = { MATCHED: 0, PARTIAL: 0, UNMATCHED: 0 };
+    const buckets: Record<Tab, number> = { MATCHED: 0, PARTIAL: 0, UNMATCHED: 0, REJECTED: 0 };
     for (const it of allCounts ?? []) {
       if (it.match_type === "MATCHED") buckets.MATCHED++;
       else if (it.match_type === "PARTIAL") buckets.PARTIAL++;
@@ -55,613 +43,300 @@ export default function FinanceReconciliationPage() {
     }
     return buckets;
   }, [allCounts]);
-  const matchRate =
-    (counts.MATCHED + counts.PARTIAL + counts.UNMATCHED) > 0
-      ? (counts.MATCHED * 100) / (counts.MATCHED + counts.PARTIAL + counts.UNMATCHED)
-      : 0;
 
   const filtered = useMemo(() => {
+    const q = search.toLowerCase();
     return items.filter((it) => {
-      if (bankFilter !== "ALL" && it.bank && it.bank !== bankFilter) return false;
-      if (search) {
-        const q = search.toLowerCase();
-        const blob = `${it.txn_ref ?? ""} ${it.bank ?? ""} ${it.description ?? ""}`.toLowerCase();
-        if (!blob.includes(q)) return false;
-      }
+      if (q && !`${it.txn_ref ?? ""} ${it.description ?? ""} ${it.bank ?? ""}`.toLowerCase().includes(q)) return false;
       return true;
     });
-  }, [items, bankFilter, search]);
+  }, [items, search]);
 
-  const handleRowClick = useCallback((item: ReconciliationItem) => {
-    if (item.match_type === "PARTIAL") setPartialItem(item);
-    else if (item.match_type === "UNMATCHED") setManualItem(item);
-  }, []);
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      next.has(id) ? next.delete(id) : next.add(id);
+      return next;
+    });
+  };
+
+  const selectedCount = selectedIds.size;
+
+  function formatAmt(item: ReconciliationItem) {
+    if (item.amount == null) return "—";
+    return item.currency === "USD" ? formatUSD(item.amount) : formatVND(item.amount);
+  }
 
   return (
     <>
-      {/* page-head */}
-      <div className="px-5 pt-3.5 pb-2.5 bg-fin-bg1 border-b border-fin-border flex items-center gap-2.5 flex-shrink-0">
+      {/* page header */}
+      <div className="ph">
         <div>
-          <div className="font-display text-[15px] font-medium text-fin-text0">
-            Reconciliation Worklist
-          </div>
-          <div className="text-[10px] text-fin-text2 mt-0.5">
-            VCB · CTB · Binance · Auto-run 06:00 ICT
-          </div>
+          <div className="ph-title">Worklist · {counts.UNMATCHED + counts.PARTIAL} mục cần xử lý</div>
+          <div className="ph-sub">Sắp theo độ ưu tiên · cao nhất là giá trị lớn + tuổi giao dịch</div>
         </div>
-        <div className="ml-auto flex gap-1.5">
-          <RunNowButton />
-          <ImportButton />
+        <div className="ph-act">
+          <button className="bt" onClick={() => router.push("/finance/reconciliation/import")}>
+            <span style={{ fontSize: 13 }}>↥</span> Import sao kê
+          </button>
+          <button className="bt blue" onClick={() => router.push("/finance/reconciliation/manual-match")}>
+            <span style={{ fontSize: 13 }}>⇄</span> Khớp thủ công
+          </button>
+          <RunEngineButton />
         </div>
       </div>
 
-      <div className="px-5 py-3.5 flex-1 flex flex-col gap-3">
-        {/* summary 3 cards */}
-        <div className="grid grid-cols-3 gap-2.5">
-          <SumCard
-            tone="g"
-            icon={<Check size={16} />}
-            value={counts.MATCHED}
-            label={`Matched · ${matchRate.toFixed(1)}% rate`}
-            valueClass="text-fin-green-dk"
-          />
-          <SumCard
-            tone="a"
-            icon={<Dot size={16} />}
-            value={counts.PARTIAL}
-            label="Partial · ±0.5% tolerance"
-            valueClass="text-fin-amber"
-          />
-          <SumCard
-            tone="r"
-            icon={<X size={16} />}
-            value={counts.UNMATCHED}
-            label="Unmatched · manual queue"
-            valueClass="text-fin-red-md"
-          />
-        </div>
-
-        {/* main panel */}
-        <div className="bg-fin-bg1 border border-fin-border rounded overflow-hidden">
-          {/* tabs */}
-          <div className="flex border-b border-fin-border">
-            {TABS.map((tab) => {
-              const isActive = active === tab.key;
-              const count = counts[tab.key];
-              const countCls =
-                tab.tone === "warn"
-                  ? "bg-fin-amber-bg text-fin-amber"
-                  : tab.tone === "ok"
-                    ? "bg-fin-green-bg text-fin-green-dk"
-                    : "bg-fin-red-bg text-fin-red-dk";
-              return (
-                <button
-                  key={tab.key}
-                  onClick={() => setActive(tab.key)}
-                  className={cn(
-                    "px-3.5 py-2 text-[10px] cursor-pointer border-b-2 -mb-px transition-all tracking-wide flex items-center gap-1.5",
-                    isActive
-                      ? "text-fin-green-dk border-fin-green-md"
-                      : "text-fin-text2 border-transparent hover:text-fin-text1"
-                  )}
-                >
-                  {tab.label}
-                  <span className={cn("text-[9px] px-1.5 py-[1px] rounded-sm", countCls)}>{count}</span>
-                </button>
-              );
-            })}
-          </div>
-
-          {/* toolbar */}
-          <div className="px-3.5 py-2 border-b border-fin-border flex items-center gap-2">
-            <input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Tìm txn_ref, ngân hàng..."
-              className="bg-fin-bg0 border border-fin-border rounded-sm px-2.5 py-1 font-mono text-[11px] text-fin-text0 w-[200px] focus:outline-none focus:border-fin-green-md"
-            />
-            <select
-              value={bankFilter}
-              onChange={(e) => setBankFilter(e.target.value)}
-              className="bg-fin-bg0 border border-fin-border rounded-sm px-2 py-1 font-mono text-[10px] text-fin-text1"
-            >
-              <option value="ALL">Tất cả ngân hàng</option>
-              <option value="VCB">VCB</option>
-              <option value="CTB">CTB</option>
-              <option value="BINANCE">Binance</option>
-            </select>
-            <select className="bg-fin-bg0 border border-fin-border rounded-sm px-2 py-1 font-mono text-[10px] text-fin-text1">
-              <option>Tất cả ngày</option>
-              <option>Hôm nay</option>
-              <option>7 ngày</option>
-            </select>
-            <span className="ml-auto text-[10px] text-fin-text2">
-              {filtered.length} items · Chọn để xử lý hàng loạt
+      {/* tabs */}
+      <div className="tabs">
+        {TABS.map((tab) => (
+          <div
+            key={tab.key}
+            className={"tab" + (activeTab === tab.key ? " on" : "")}
+            onClick={() => setActiveTab(tab.key)}
+          >
+            {tab.label}
+            <span className={"ct" + (tab.bdClass ? " " + tab.bdClass : "")}>
+              {counts[tab.key]}
             </span>
           </div>
+        ))}
+        <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 8, padding: "0 18px", fontSize: 9.5, color: "var(--t3)", letterSpacing: ".05em" }}>
+          CHU KỲ <b style={{ color: "var(--t1)", marginLeft: 4 }}>{new Date().toLocaleDateString("vi-VN")} · 06:00</b>
+        </div>
+      </div>
 
-          {/* table */}
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-[11px]">
-              <thead>
-                <tr className="bg-fin-bg0">
-                  <th className="tbl-head w-7 text-fin-text2">
-                    <input type="checkbox" className="w-3.5 h-3.5" />
-                  </th>
-                  <th className="tbl-head text-fin-text2">TXN REF</th>
-                  <th className="tbl-head text-fin-text2">NGÀY</th>
-                  <th className="tbl-head text-fin-text2">SỐ TIỀN</th>
-                  <th className="tbl-head text-fin-text2">TIỀN TỆ</th>
-                  <th className="tbl-head text-fin-text2">NGÂN HÀNG</th>
-                  <th className="tbl-head text-fin-text2">MÔ TẢ</th>
-                  <th className="tbl-head text-fin-text2">TRẠNG THÁI</th>
-                  <th className="tbl-head text-fin-text2">THAO TÁC</th>
+      {/* body */}
+      <div style={{ flex: 1, overflow: "auto", padding: 14, display: "flex", flexDirection: "column", gap: 12 }}>
+
+        {/* filter bar */}
+        <div className="pn" style={{ flexShrink: 0 }}>
+          <div className="r aic gap-2 p3" style={{ flexWrap: "wrap" }}>
+            <div className="tb-search-wrap">
+              <input
+                className="tb-search"
+                placeholder="Tìm txn_ref, mô tả, merchant…"
+                style={{ width: 280 }}
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </div>
+            <FltSel label="Ngân hàng" v={bankFilter} />
+            <FltSel label="Currency" v="VND · USD" />
+            <FltSel label="Khoảng tiền" v="≥ ₫1M" />
+            <FltSel label="Ngày" v="Hôm nay" />
+            <FltSel label="Lý do" v="Tất cả 5 lý do" />
+            <span style={{ marginLeft: "auto", fontSize: 10, color: "var(--t2)" }}>
+              <b style={{ color: "var(--t0)" }}>{filtered.length}</b> mục
+              {selectedCount > 0 && <> · <b style={{ color: "var(--t0)" }}>{selectedCount}</b> đã chọn</>}
+              {" "}&nbsp;
+              <span style={{ color: "var(--blue-d)", cursor: "pointer" }} onClick={() => { setSearch(""); setSelectedIds(new Set()); }}>
+                Xóa lọc
+              </span>
+            </span>
+          </div>
+          {selectedCount > 0 && (
+            <div className="r aic gap-2" style={{ padding: "8px 12px", borderTop: "1px solid var(--border)", background: "var(--bg2)" }}>
+              <span style={{ fontSize: 10, color: "var(--t1)", fontWeight: 500 }}>HÀNG LOẠT ({selectedCount}):</span>
+              <button className="bt sm green">✓ Khớp với gợi ý AI</button>
+              <button className="bt sm">⇄ Khớp thủ công</button>
+              <button className="bt sm amber">≈ Đánh dấu cần chứng từ</button>
+              <button className="bt sm red ghost">Reject + ghi note</button>
+              <span style={{ marginLeft: "auto", fontSize: 9.5, color: "var(--t2)" }}>
+                Sửa hàng loạt yêu cầu role <b>Accountant Lead</b>
+              </span>
+            </div>
+          )}
+        </div>
+
+        {/* main table */}
+        <div className="pn">
+          <table className="tb-tbl">
+            <thead>
+              <tr>
+                <th style={{ width: 32 }}>
+                  <input
+                    type="checkbox"
+                    className="chk"
+                    onChange={(e) => {
+                      if (e.target.checked) setSelectedIds(new Set(filtered.map((f) => f.id)));
+                      else setSelectedIds(new Set());
+                    }}
+                  />
+                </th>
+                <th>Ref nội bộ</th>
+                <th>Ngày</th>
+                <th className="num">Số tiền sổ</th>
+                <th className="num">Số tiền sao kê</th>
+                <th className="num">Δ</th>
+                <th>Bank</th>
+                <th>Mô tả · counterparty</th>
+                <th>Lý do</th>
+                <th>Gợi ý</th>
+                <th>Thao tác</th>
+              </tr>
+            </thead>
+            <tbody>
+              {isLoading && (
+                <tr>
+                  <td colSpan={11} style={{ padding: 32, textAlign: "center", color: "var(--t3)" }}>Đang tải...</td>
                 </tr>
-              </thead>
-              <tbody>
-                {isLoading && (
-                  <tr>
-                    <td colSpan={9} className="tbl-cell text-center text-fin-text2 py-6">
-                      Đang tải...
+              )}
+              {!isLoading && filtered.length === 0 && (
+                <tr>
+                  <td colSpan={11} style={{ padding: 32, textAlign: "center", color: "var(--t3)" }}>
+                    Không có mục nào trong tab này
+                  </td>
+                </tr>
+              )}
+              {filtered.map((item) => {
+                const sel = selectedIds.has(item.id);
+                const isPartial = item.match_type === "PARTIAL";
+                const isUnmatched = item.match_type === "UNMATCHED";
+                return (
+                  <tr key={item.id} className={sel ? "sel" : ""}>
+                    <td>
+                      <input
+                        type="checkbox"
+                        className="chk"
+                        checked={sel}
+                        onChange={() => toggleSelect(item.id)}
+                      />
                     </td>
-                  </tr>
-                )}
-                {!isLoading && filtered.length === 0 && (
-                  <tr>
-                    <td colSpan={9} className="tbl-cell text-center text-fin-text2 py-6">
-                      Không có dòng nào
+                    <td className="ref">
+                      {item.txn_ref ?? item.transaction_id?.slice(0, 12) ?? item.id.slice(0, 12)}
                     </td>
-                  </tr>
-                )}
-                {filtered.map((item) => (
-                  <tr
-                    key={item.id}
-                    className="border-b border-fin-border hover:bg-fin-bg0 cursor-pointer"
-                    onClick={() => handleRowClick(item)}
-                  >
-                    <td className="tbl-cell" onClick={(e) => e.stopPropagation()}>
-                      <input type="checkbox" className="w-3.5 h-3.5" />
+                    <td className="muted">{item.date ?? "—"}</td>
+                    <td className="num">{formatAmt(item)}</td>
+                    <td className="num t-mute2">—</td>
+                    <td className="num" style={{ color: isUnmatched ? "var(--red-d)" : isPartial ? "var(--amber-d)" : "var(--t1)", fontWeight: 500 }}>
+                      {isPartial ? "±0.5%" : "—"}
                     </td>
-                    <td className="tbl-cell text-fin-text0 font-medium">
-                      {item.txn_ref ?? item.transaction_id?.slice(0, 10) ?? item.id.slice(0, 10)}
+                    <td>
+                      <span style={{ fontSize: 9.5, fontWeight: 600, color: "var(--t1)" }}>
+                        {item.bank ?? "—"}
+                      </span>
                     </td>
-                    <td className="tbl-cell text-fin-text1">{item.date ?? "-"}</td>
-                    <td className="tbl-cell text-fin-text1 tabular-nums">
-                      {item.amount != null
-                        ? item.currency === "USD"
-                          ? formatUSD(item.amount)
-                          : formatVND(item.amount)
-                        : "-"}
-                    </td>
-                    <td className="tbl-cell text-fin-text1">{item.currency ?? "VND"}</td>
-                    <td className="tbl-cell text-fin-text1">{item.bank ?? "-"}</td>
-                    <td className="tbl-cell text-fin-text2 max-w-[160px] truncate">
+                    <td className="muted" style={{ maxWidth: 220, overflow: "hidden", textOverflow: "ellipsis" }}>
                       {item.description ?? "—"}
                     </td>
-                    <td className="tbl-cell">
-                      <Chip
-                        variant={
-                          item.match_type === "MATCHED"
-                            ? "matched"
-                            : item.match_type === "PARTIAL"
-                              ? "partial"
-                              : "unmatched"
-                        }
-                      >
-                        {item.match_type}
-                      </Chip>
+                    <td>
+                      <span className="chip d" style={{ background: "var(--bg2)", color: "var(--t1)" }}>
+                        {isUnmatched ? "Thiếu sao kê" : isPartial ? "Sai số tiền" : "Đã khớp"}
+                      </span>
                     </td>
-                    <td className="tbl-cell" onClick={(e) => e.stopPropagation()}>
-                      <RowAction item={item} onPartial={setPartialItem} onManual={setManualItem} />
+                    <td>
+                      {isPartial ? (
+                        <span className="chip m">98% match</span>
+                      ) : (
+                        <span className="t-mute2">—</span>
+                      )}
+                    </td>
+                    <td>
+                      <div className="r gap-2">
+                        <button
+                          className="bt xs"
+                          onClick={() => router.push(`/finance/reconciliation/${item.id}`)}
+                        >
+                          Mở
+                        </button>
+                        <button className="bt xs green">Khớp</button>
+                      </div>
                     </td>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-
-          {/* pag */}
-          <div className="flex items-center gap-1.5 px-3.5 py-2 border-t border-fin-border text-[10px] text-fin-text2">
-            Hiển thị {filtered.length} / {items.length} ·
-            <button className="px-2 py-0.5 border border-fin-green-md bg-fin-green-bg text-fin-green-dk rounded-sm font-mono text-[10px]">
-              1
-            </button>
+                );
+              })}
+            </tbody>
+          </table>
+          {/* pagination */}
+          <div className="r aic gap-3" style={{ padding: "10px 14px", borderTop: "1px solid var(--border)", fontSize: 10, color: "var(--t2)", background: "var(--bg2)" }}>
+            <span>Hiển thị <b style={{ color: "var(--t0)" }}>1–{filtered.length}</b> / {filtered.length}</span>
+            <span style={{ marginLeft: "auto" }}>
+              Tổng giá trị unmatched:{" "}
+              <b style={{ color: "var(--t0)", fontVariantNumeric: "tabular-nums" }}>
+                {formatVND(filtered.filter((f) => f.match_type === "UNMATCHED").reduce((s, f) => s + (f.amount ?? 0), 0))}
+              </b>
+            </span>
           </div>
         </div>
 
-        {/* AR / AP grid */}
-        <ARAPGrid />
-
-        {/* import bank statement panel */}
-        <ImportPanel />
+        {/* AI suggestions panel */}
+        {selectedCount > 0 && (
+          <div className="pn" style={{ borderColor: "var(--violet)", borderLeftWidth: 3 }}>
+            <div className="pn-h">
+              <div className="pn-t">Gợi ý AI · cho {selectedCount} mục đã chọn</div>
+              <span className="pn-tag ai">XGBOOST · 0.91 conf</span>
+              <span className="pn-st">Mô hình tự học từ 12.4k cặp đã khớp lịch sử</span>
+              <div className="pn-act">
+                <button className="bt xs">Giải thích</button>
+                <button className="bt xs green">Áp dụng tất cả</button>
+              </div>
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 1, background: "var(--border)" }}>
+              {filtered.filter((f) => selectedIds.has(f.id)).slice(0, 3).map((item) => (
+                <SugCard
+                  key={item.id}
+                  txnRef={item.txn_ref ?? item.id.slice(0, 10)}
+                  suggest="—"
+                  why="Không tìm thấy candidate trên ±3 ngày"
+                  conf={0}
+                />
+              ))}
+            </div>
+          </div>
+        )}
       </div>
-
-      {partialItem && <PartialMatchModal item={partialItem} onClose={() => setPartialItem(null)} />}
-      {manualItem && (
-        <ManualMatchDrawer
-          transaction={toManualTransaction(manualItem)}
-          open
-          onClose={() => setManualItem(null)}
-          onMatch={() => setManualItem(null)}
-        />
-      )}
     </>
   );
 }
 
-function toManualTransaction(item: ReconciliationItem): Transaction {
-  return {
-    id: item.id,
-    transaction_id: item.transaction_id ?? undefined,
-    txn_ref: item.txn_ref,
-    txn_date: item.date,
-    date: item.date,
-    amount: item.amount,
-    currency: item.currency,
-    counterparty_bank: item.bank,
-    status: item.match_type,
-    match_type: item.match_type,
-    statement_id: item.statement_id ?? null,
-  };
+function FltSel({ label, v }: { label: string; v: string }) {
+  return (
+    <button className="bt sm ghost" style={{ display: "inline-flex", alignItems: "center", gap: 8, paddingRight: 10 }}>
+      <span className="t-mute2" style={{ fontSize: 9, letterSpacing: ".06em", textTransform: "uppercase" }}>{label}</span>
+      <span style={{ color: "var(--t0)", fontWeight: 500 }}>{v}</span>
+      <span style={{ color: "var(--t3)" }}>▾</span>
+    </button>
+  );
 }
 
-function SumCard({
-  tone,
-  icon,
-  value,
-  label,
-  valueClass,
-}: {
-  tone: "g" | "a" | "r";
-  icon: React.ReactNode;
-  value: number | string;
-  label: string;
-  valueClass: string;
-}) {
-  const iconCls =
-    tone === "g"
-      ? "bg-fin-green-bg text-fin-green-md"
-      : tone === "a"
-        ? "bg-fin-amber-bg text-fin-amber"
-        : "bg-fin-red-bg text-fin-red-md";
+function SugCard({ txnRef, suggest, why, conf }: { txnRef: string; suggest: string; why: string; conf: number }) {
+  const c = conf >= 80 ? "var(--green-d)" : conf >= 50 ? "var(--amber-d)" : "var(--red-d)";
   return (
-    <div className="bg-fin-bg1 border border-fin-border rounded px-3.5 py-3 flex items-center gap-3">
-      <div
-        className={cn(
-          "w-8 h-8 rounded flex items-center justify-center flex-shrink-0",
-          iconCls
-        )}
-      >
-        {icon}
+    <div style={{ background: "var(--bg1)", padding: "12px 14px" }}>
+      <div className="r aic gap-2" style={{ marginBottom: 6 }}>
+        <span className="ref" style={{ fontSize: 11 }}>{txnRef}</span>
+        <span style={{ color: "var(--t3)" }}>↦</span>
+        <span style={{ fontSize: 11, fontWeight: 500, color: suggest === "—" ? "var(--t3)" : "var(--blue-d)" }}>{suggest}</span>
+        <span className="mnum" style={{ marginLeft: "auto", fontSize: 11, color: c, fontWeight: 600 }}>{conf}%</span>
       </div>
-      <div>
-        <div className={cn("text-[18px] font-medium tabular-nums leading-none", valueClass)}>
-          {value}
-        </div>
-        <div className="text-[10px] text-fin-text2 mt-0.5">{label}</div>
+      <div className="mb-bar" style={{ marginBottom: 8 }}>
+        <div className="mb-fill" style={{ width: conf + "%", background: c }} />
       </div>
+      <div style={{ fontSize: 10, color: "var(--t2)", lineHeight: 1.5 }}>{why}</div>
     </div>
   );
 }
 
-function RowAction({
-  item,
-  onPartial,
-  onManual,
-}: {
-  item: ReconciliationItem;
-  onPartial: (i: ReconciliationItem) => void;
-  onManual: (i: ReconciliationItem) => void;
-}) {
-  if (item.match_type === "PARTIAL") {
-    return (
-      <Button variant="primary" size="sm" onClick={() => onPartial(item)}>
-        Xử lý
-      </Button>
-    );
-  }
-  if (item.match_type === "UNMATCHED") {
-    return (
-      <Button variant="ghost" size="sm" onClick={() => onManual(item)}>
-        Khớp thủ công
-      </Button>
-    );
-  }
-  return <span className="text-fin-text3 text-[10px]">—</span>;
-}
-
-function RunNowButton() {
+function RunEngineButton() {
   const [busy, setBusy] = useState(false);
-  return (
-    <Button
-      variant="secondary"
-      onClick={async () => {
-        setBusy(true);
-        try {
-          const today = new Date();
-          const weekAgo = new Date(today.getTime() - 7 * 86_400_000);
-          await reconciliationService.run({
-            bank_code: "VCB",
-            from_date: weekAgo.toISOString().slice(0, 10),
-            to_date: today.toISOString().slice(0, 10),
-          });
-        } finally {
-          setBusy(false);
-        }
-      }}
-      disabled={busy}
-    >
-      <RefreshCw size={11} />
-      {busy ? "Đang chạy..." : "Run now"}
-    </Button>
-  );
-}
-
-function ImportButton() {
-  return (
-    <Button
-      variant="import"
-      onClick={() => document.getElementById("statement-dropzone")?.scrollIntoView({ behavior: "smooth" })}
-    >
-      <Upload size={11} />
-      Import CSV
-    </Button>
-  );
-}
-
-function ARAPGrid() {
-  const { data: invoices = [] } = useQuery({
-    queryKey: ["ar", "invoices"],
-    queryFn: () => arService.listInvoices(0, 4),
-  });
-  const { data: bills = [] } = useQuery({
-    queryKey: ["ap", "bills"],
-    queryFn: () => apService.listBills(0, 4),
-  });
-
-  const totalOutstanding = invoices.reduce((sum, inv) => sum + Number(inv.amount ?? 0), 0);
-  const totalOverdue = invoices
-    .filter((i) => i.status === "OVERDUE")
-    .reduce((sum, inv) => sum + Number(inv.amount ?? 0), 0);
-  const totalPayable = bills.reduce((sum, b) => sum + Number(b.amount ?? 0), 0);
-  const pendingAP = bills
-    .filter((b) => b.status === "PENDING")
-    .reduce((sum, b) => sum + Number(b.amount ?? 0), 0);
-
-  return (
-    <div className="grid grid-cols-2 gap-3">
-      {/* AR */}
-      <div className="bg-fin-bg1 border border-fin-border rounded overflow-hidden">
-        <div className="px-3.5 py-2.5 border-b border-fin-border flex items-center gap-2">
-          <span className="text-[11px] font-medium text-fin-text0">AR — Invoices</span>
-          <span className="text-[9px] text-fin-text2">phải thu từ merchant</span>
-          <Button variant="primary" size="sm" className="ml-auto">
-            + Tạo
-          </Button>
-        </div>
-        <div className="overflow-x-auto">
-          <ArTable invoices={invoices} />
-        </div>
-        <div className="px-3.5 py-2 border-t border-fin-border flex gap-4 text-[10px]">
-          <span className="text-fin-text2">
-            Tổng outstanding: <strong className="text-fin-text0">{formatVND(totalOutstanding)}</strong>
-          </span>
-          <span className="text-fin-red-md">Overdue: {formatVND(totalOverdue)}</span>
-        </div>
-      </div>
-      {/* AP */}
-      <div className="bg-fin-bg1 border border-fin-border rounded overflow-hidden">
-        <div className="px-3.5 py-2.5 border-b border-fin-border flex items-center gap-2">
-          <span className="text-[11px] font-medium text-fin-text0">AP — Bills</span>
-          <span className="text-[9px] text-fin-text2">phải trả ngân hàng / mạng lưới</span>
-          <Button variant="secondary" size="sm" className="ml-auto">
-            + Nhập bill
-          </Button>
-        </div>
-        <div className="overflow-x-auto">
-          <ApTable bills={bills} />
-        </div>
-        <div className="px-3.5 py-2 border-t border-fin-border flex gap-4 text-[10px]">
-          <span className="text-fin-text2">
-            Tổng phải trả: <strong className="text-fin-text0">{formatVND(totalPayable)}</strong>
-          </span>
-          <span className="text-fin-amber">Pending approval: {formatVND(pendingAP)}</span>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function ArTable({ invoices }: { invoices: Invoice[] }) {
-  return (
-    <table className="w-full border-collapse text-[11px]">
-      <thead>
-        <tr className="bg-fin-bg0">
-          <th className="tbl-head text-fin-text2">INV REF</th>
-          <th className="tbl-head text-fin-text2">MERCHANT</th>
-          <th className="tbl-head text-fin-text2">SỐ TIỀN</th>
-          <th className="tbl-head text-fin-text2">ĐÁO HẠN</th>
-          <th className="tbl-head text-fin-text2">STATUS</th>
-          <th className="tbl-head text-fin-text2"></th>
-        </tr>
-      </thead>
-      <tbody>
-        {invoices.length === 0 && (
-          <tr>
-            <td colSpan={6} className="tbl-cell text-center text-fin-text2 py-3">
-              Không có invoice
-            </td>
-          </tr>
-        )}
-        {invoices.map((inv) => (
-          <tr key={inv.id} className="border-b border-fin-border last:border-b-0 hover:bg-fin-bg0">
-            <td className="tbl-cell text-fin-text0 font-medium">{inv.invoice_ref}</td>
-            <td className="tbl-cell text-fin-text1">{inv.merchant_name ?? inv.customer_name ?? "—"}</td>
-            <td className="tbl-cell text-fin-text1 tabular-nums">{formatVND(inv.amount)}</td>
-            <td className={cn("tbl-cell", inv.status === "OVERDUE" ? "text-fin-red-md" : "text-fin-text1")}>
-              {inv.due_date}
-              {inv.status === "OVERDUE" && " ⚠"}
-            </td>
-            <td className="tbl-cell">
-              <Chip
-                variant={
-                  inv.status === "PAID"
-                    ? "paid"
-                    : inv.status === "OVERDUE"
-                      ? "overdue"
-                      : inv.status === "PARTIAL"
-                        ? "partial"
-                        : inv.status === "SENT"
-                          ? "sent"
-                          : "draft"
-                }
-              >
-                {inv.status}
-              </Chip>
-            </td>
-            <td className="tbl-cell">
-              <Button variant={inv.status === "OVERDUE" || inv.status === "SENT" ? "primary" : "secondary"} size="sm">
-                {inv.status === "DRAFT" ? "Gửi" : inv.status === "PARTIAL" ? "Nhắc nợ" : "Thu tiền"}
-              </Button>
-            </td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
-  );
-}
-
-function ApTable({ bills }: { bills: Bill[] }) {
-  return (
-    <table className="w-full border-collapse text-[11px]">
-      <thead>
-        <tr className="bg-fin-bg0">
-          <th className="tbl-head text-fin-text2">BILL REF</th>
-          <th className="tbl-head text-fin-text2">VENDOR</th>
-          <th className="tbl-head text-fin-text2">SỐ TIỀN</th>
-          <th className="tbl-head text-fin-text2">STATUS</th>
-          <th className="tbl-head text-fin-text2">THAO TÁC</th>
-        </tr>
-      </thead>
-      <tbody>
-        {bills.length === 0 && (
-          <tr>
-            <td colSpan={5} className="tbl-cell text-center text-fin-text2 py-3">
-              Không có bill
-            </td>
-          </tr>
-        )}
-        {bills.map((b) => (
-          <tr key={b.id} className="border-b border-fin-border last:border-b-0 hover:bg-fin-bg0">
-            <td className="tbl-cell text-fin-text0 font-medium">{b.bill_ref}</td>
-            <td className="tbl-cell text-fin-text1">{b.vendor_name ?? "—"}</td>
-            <td className="tbl-cell text-fin-text1 tabular-nums">
-              {b.currency === "USD" ? formatUSD(b.amount) : formatVND(b.amount)}
-            </td>
-            <td className="tbl-cell">
-              <Chip
-                variant={
-                  b.status === "PAID"
-                    ? "paid"
-                    : b.status === "APPROVED"
-                      ? "approved"
-                      : b.status === "REJECTED"
-                        ? "unmatched"
-                        : "pending"
-                }
-              >
-                {b.status}
-              </Chip>
-            </td>
-            <td className="tbl-cell">
-              {b.status === "PENDING" ? (
-                <span className="inline-flex gap-1">
-                  <Button variant="primary" size="sm">Duyệt</Button>
-                  <Button variant="danger" size="sm">Từ chối</Button>
-                </span>
-              ) : b.status === "APPROVED" ? (
-                <Button variant="import" size="sm">Thanh toán</Button>
-              ) : (
-                <span className="text-[10px] text-fin-text3">Xem bút toán</span>
-              )}
-            </td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
-  );
-}
-
-function ImportPanel() {
-  const [bank, setBank] = useState<"VCB" | "CTB" | "BINANCE">("VCB");
-  const [progress, setProgress] = useState(0);
-  const importMut = useImportStatement();
-
-  const onFile = (file: File | undefined) => {
-    if (!file) return;
-    setProgress(0);
-    importMut.mutate({ file, bank_code: bank, onProgress: setProgress });
+  const run = async () => {
+    setBusy(true);
+    try {
+      const today = new Date();
+      const weekAgo = new Date(today.getTime() - 7 * 86_400_000);
+      await reconciliationService.run({
+        bank_code: "VCB",
+        from_date: weekAgo.toISOString().slice(0, 10),
+        to_date: today.toISOString().slice(0, 10),
+      });
+    } finally {
+      setBusy(false);
+    }
   };
-
   return (
-    <div className="bg-fin-bg1 border border-fin-border rounded overflow-hidden" id="statement-dropzone">
-      <div className="px-3.5 py-2.5 border-b border-fin-border flex items-center gap-2">
-        <span className="text-[11px] font-medium text-fin-text0">Import bank statement</span>
-        <span className="text-[10px] text-fin-text2">CSV · UTF-8 hoặc Windows-1252 · Auto-detect encoding</span>
-        <select
-          value={bank}
-          onChange={(e) => setBank(e.target.value as "VCB" | "CTB" | "BINANCE")}
-          className="ml-auto bg-fin-bg0 border border-fin-border rounded-sm px-2 py-1 font-mono text-[10px] text-fin-text1"
-        >
-          <option value="VCB">VCB</option>
-          <option value="CTB">CTB</option>
-          <option value="BINANCE">BINANCE</option>
-        </select>
-      </div>
-      <label className="block border-2 border-dashed border-fin-border2 rounded m-3.5 p-5 text-center cursor-pointer hover:border-fin-green-md hover:bg-fin-green-bg transition-all">
-        <Upload size={24} className="text-fin-text3 mx-auto mb-1.5" />
-        <div className="text-[11px] text-fin-text2">Kéo thả file CSV hoặc click để chọn</div>
-        <div className="text-[10px] text-fin-text3 mt-0.5">
-          Hỗ trợ: VCB · Citibank · Binance export · Max 50MB
-        </div>
-        <input
-          type="file"
-          accept=".csv"
-          className="hidden"
-          onChange={(e) => onFile(e.target.files?.[0])}
-        />
-      </label>
-      {importMut.isPending && (
-        <div className="px-3.5 pb-2 text-[10px] text-fin-text2 flex items-center gap-2">
-          <AlertCircle size={11} />
-          Đang upload {progress}%...
-        </div>
-      )}
-      <div className="px-3.5 pb-3 grid grid-cols-3 gap-2.5 text-[10px]">
-        <ImportStatBox bank="VCB" lastTime="15/01 06:12 · 320 dòng" status="✓ 308 khớp · 12 partial" tone="ok" />
-        <ImportStatBox bank="CTB" lastTime="14/01 18:44 · 87 dòng" status="✓ 82 khớp · 5 partial" tone="ok" />
-        <ImportStatBox bank="Binance" lastTime="14/01 23:00 · 142 dòng" status="⚠ 7 unmatched · cần xử lý" tone="warn" />
-      </div>
-    </div>
-  );
-}
-
-function ImportStatBox({
-  bank,
-  lastTime,
-  status,
-  tone,
-}: {
-  bank: string;
-  lastTime: string;
-  status: string;
-  tone: "ok" | "warn";
-}) {
-  return (
-    <div className="bg-fin-bg0 rounded-sm p-2 border border-fin-border">
-      <div className="text-fin-text2 mb-0.5">Lần import cuối · {bank}</div>
-      <div className="text-fin-text0 font-medium">{lastTime}</div>
-      <div className={cn("mt-0.5", tone === "ok" ? "text-fin-green-md" : "text-fin-amber")}>{status}</div>
-    </div>
+    <button className="bt dark" onClick={run} disabled={busy}>
+      <span style={{ fontSize: 13 }}>⟳</span>
+      {busy ? "Đang chạy..." : "Run engine"}
+    </button>
   );
 }

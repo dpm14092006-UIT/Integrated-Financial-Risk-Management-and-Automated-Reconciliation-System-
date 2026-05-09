@@ -1,14 +1,12 @@
 "use client";
 
-import { Loader2, Lock } from "lucide-react";
-import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { useRouter } from "next/navigation";
 import { z } from "zod";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useForm } from "react-hook-form";
 
 import { useAuthStore } from "../../store/auth";
-import { cn } from "../../lib/cn";
 
 const schema = z.object({
   email: z.string().email({ message: "Email không hợp lệ" }),
@@ -16,12 +14,12 @@ const schema = z.object({
 });
 
 type LoginForm = z.infer<typeof schema>;
-type RoleHint = "FINANCE" | "CFO";
 
 export default function LoginPage() {
   const router = useRouter();
   const login = useAuthStore((s) => s.login);
-  const [roleHint, setRoleHint] = useState<RoleHint>("FINANCE");
+  const [roleHint, setRoleHint] = useState<"FINANCE" | "CFO">("FINANCE");
+
   const {
     register,
     handleSubmit,
@@ -36,205 +34,222 @@ export default function LoginPage() {
     try {
       await login(values.email, values.password);
       const role = useAuthStore.getState().user?.role;
-      router.push(role === "FINANCE" || role === "ADMIN" ? "/finance/reconciliation" : "/executive/overview");
+      router.push(
+        role === "FINANCE" || role === "ADMIN"
+          ? "/finance/reconciliation/dashboard"
+          : "/executive/overview"
+      );
     } catch {
       setError("root", { message: "Email hoặc mật khẩu không đúng" });
     }
   };
 
-  const accent = roleHint === "FINANCE" ? "#0F6E56" : "#1e90ff";
-
   return (
-    <div className="grid grid-cols-1 md:grid-cols-2 min-h-screen">
-      {/* LEFT — login (dark) */}
-      <div className="relative bg-cfo-bg0 flex flex-col items-center justify-center px-8 py-10 border-r border-cfo-border overflow-hidden">
-        {/* grid background */}
-        <svg
-          className="absolute inset-0 w-full h-full opacity-[0.04] pointer-events-none"
-          xmlns="http://www.w3.org/2000/svg"
-        >
+    <div className="scr dk" style={{ display: "grid", gridTemplateColumns: "520px 1fr", height: "100vh" }}>
+      {/* LEFT — form */}
+      <div style={{
+        background: "var(--dk1)",
+        borderRight: "1px solid var(--dk-border)",
+        padding: "48px 56px",
+        display: "flex",
+        flexDirection: "column",
+        position: "relative",
+        overflow: "hidden",
+      }}>
+        {/* grid bg */}
+        <svg style={{ position: "absolute", inset: 0, opacity: 0.06, pointerEvents: "none" }} viewBox="0 0 520 800">
           <defs>
-            <pattern id="grid-bg" width="30" height="30" patternUnits="userSpaceOnUse">
-              <path d="M 30 0 L 0 0 0 30" fill="none" stroke="#1e90ff" strokeWidth="0.5" />
+            <pattern id="grd" width="32" height="32" patternUnits="userSpaceOnUse">
+              <path d="M32 0H0V32" fill="none" stroke="#1e90ff" strokeWidth=".6" />
             </pattern>
           </defs>
-          <rect width="100%" height="100%" fill="url(#grid-bg)" />
+          <rect width="520" height="800" fill="url(#grd)" />
         </svg>
 
-        <div className="relative z-10 w-full max-w-[300px] flex flex-col items-center">
-          <div className="flex items-center gap-2.5 mb-2 font-display text-[20px] font-bold text-cfo-text0">
-            <span className="w-2.5 h-2.5 rounded-full bg-cfo-blue" />
-            SENTINEL ERP
+        <div style={{ position: "relative", display: "flex", flexDirection: "column", height: "100%" }}>
+          {/* brand */}
+          <div className="brand" style={{ fontSize: 18 }}>
+            <div className="brand-mark" style={{ width: 28, height: 28, fontSize: 12 }}>Đ</div>
+            <span>ĐỐI SOÁT</span>
           </div>
-          <div className="text-[11px] text-cfo-text2 mb-9 text-center tracking-widest2">
-            PSP · Anti-Money Laundering · Auto-Reconciliation
+          <div style={{ marginTop: 8, fontSize: 11, color: "var(--dk-text2)", letterSpacing: ".06em", textTransform: "uppercase" }}>
+            Hệ thống đối soát giao dịch · v3.4.1
           </div>
 
-          <form onSubmit={handleSubmit(onSubmit)} className="w-full">
-            <div className="font-display text-[18px] font-medium text-cfo-text0 mb-1">Đăng nhập</div>
-            <div className="text-[11px] text-cfo-text2 mb-6">
-              Chọn vai trò và nhập thông tin xác thực
+          {/* form */}
+          <div style={{ marginTop: "auto", marginBottom: "auto", maxWidth: 340, width: "100%" }}>
+            <div style={{ fontFamily: "var(--display)", fontSize: 24, fontWeight: 600, color: "var(--dk-text0)", letterSpacing: "-.01em", lineHeight: 1.15 }}>
+              Đăng nhập
+            </div>
+            <div style={{ fontSize: 11, color: "var(--dk-text2)", marginTop: 6, marginBottom: 24 }}>
+              Chọn workspace, nhập tài khoản nội bộ. Hai bước xác thực bằng OTP / TOTP.
             </div>
 
-            <div className="grid grid-cols-2 gap-1.5 mb-5">
-              <RoleChip
-                role="FINANCE"
-                active={roleHint === "FINANCE"}
-                label="Kế toán"
-                desc="Finance workspace"
-                onClick={() => setRoleHint("FINANCE")}
-              />
-              <RoleChip
-                role="CFO"
-                active={roleHint === "CFO"}
-                label="CFO"
-                desc="Executive dashboard"
-                onClick={() => setRoleHint("CFO")}
-              />
+            {/* role chips */}
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6, marginBottom: 18 }}>
+              <RoleChip label="Kế toán" desc="Finance workspace" active={roleHint === "FINANCE"} onClick={() => setRoleHint("FINANCE")} />
+              <RoleChip label="CFO" desc="Executive console" active={roleHint === "CFO"} onClick={() => setRoleHint("CFO")} />
             </div>
 
-            <Field label="EMAIL">
-              <input
-                type="email"
-                placeholder="user@psp.vn"
-                {...register("email")}
-                className="w-full bg-cfo-bg1 border border-cfo-border2 rounded-sm px-3 py-2 font-mono text-[12px] text-cfo-text0 outline-none focus:border-cfo-blue placeholder:text-cfo-text2"
-              />
-              {errors.email && <span className="error">{errors.email.message}</span>}
-            </Field>
+            <form onSubmit={handleSubmit(onSubmit)}>
+              <DKField label="Email công ty">
+                <input
+                  type="email"
+                  {...register("email")}
+                  style={{ width: "100%", background: "var(--dk2)", border: "1px solid var(--dk-border2)", borderRadius: 3, padding: "9px 12px", fontFamily: "var(--mono)", fontSize: 12, color: "var(--dk-text0)", outline: "none" }}
+                />
+                {errors.email && <div style={{ fontSize: 10, color: "#ff6b6b", marginTop: 4 }}>{errors.email.message}</div>}
+              </DKField>
+              <div style={{ height: 12 }} />
+              <DKField label="Mật khẩu">
+                <input
+                  type="password"
+                  {...register("password")}
+                  style={{ width: "100%", background: "var(--dk2)", border: "1px solid var(--dk-border2)", borderRadius: 3, padding: "9px 12px", fontFamily: "var(--mono)", fontSize: 12, color: "var(--dk-text0)", outline: "none" }}
+                />
+                {errors.password && <div style={{ fontSize: 10, color: "#ff6b6b", marginTop: 4 }}>{errors.password.message}</div>}
+              </DKField>
 
-            <Field label="MẬT KHẨU">
-              <input
-                type="password"
-                placeholder="••••••••"
-                {...register("password")}
-                className="w-full bg-cfo-bg1 border border-cfo-border2 rounded-sm px-3 py-2 font-mono text-[12px] text-cfo-text0 outline-none focus:border-cfo-blue placeholder:text-cfo-text2"
-              />
-              {errors.password && <span className="error">{errors.password.message}</span>}
-            </Field>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: 14 }}>
+                <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 10, color: "var(--dk-text1)", cursor: "pointer" }}>
+                  <input type="checkbox" defaultChecked style={{ accentColor: "#1e90ff" }} />
+                  Ghi nhớ thiết bị · 30d
+                </label>
+                <span style={{ fontSize: 10, color: "var(--dk-blue)", cursor: "pointer" }}>Quên mật khẩu?</span>
+              </div>
 
-            {errors.root && <div className="error-banner mb-3">{errors.root.message}</div>}
+              {errors.root && (
+                <div style={{ marginTop: 12, padding: "8px 12px", background: "rgba(255,74,74,.12)", border: "1px solid rgba(255,74,74,.3)", borderRadius: 3, fontSize: 11, color: "#ff9090" }}>
+                  {errors.root.message}
+                </div>
+              )}
 
-            <button
-              type="submit"
-              disabled={isSubmitting}
-              style={{ backgroundColor: accent }}
-              className="w-full py-2.5 border-0 rounded-sm font-display text-[13px] font-medium text-cfo-bg0 cursor-pointer tracking-wide hover:brightness-110 transition mb-3 inline-flex items-center justify-center gap-2 disabled:opacity-60"
-            >
-              {isSubmitting && <Loader2 size={14} className="animate-spin" />}
-              {isSubmitting ? "Đang xử lý..." : "Đăng nhập →"}
-            </button>
+              <button
+                type="submit"
+                disabled={isSubmitting}
+                style={{
+                  width: "100%",
+                  marginTop: 18,
+                  padding: "11px 12px",
+                  background: "#1e90ff",
+                  border: "none",
+                  borderRadius: 3,
+                  fontFamily: "var(--display)",
+                  fontSize: 13,
+                  fontWeight: 600,
+                  letterSpacing: ".04em",
+                  color: "#08111d",
+                  cursor: isSubmitting ? "not-allowed" : "pointer",
+                  opacity: isSubmitting ? 0.7 : 1,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  gap: 8,
+                }}
+              >
+                {isSubmitting ? (
+                  <><span className="spinner" style={{ borderTopColor: "#08111d", borderColor: "rgba(8,17,29,.3)" }} />Đang xử lý...</>
+                ) : (
+                  "ĐĂNG NHẬP →"
+                )}
+              </button>
+              <div style={{ textAlign: "center", marginTop: 14, fontSize: 9.5, color: "var(--dk-text2)", letterSpacing: ".06em" }}>
+                🔒 JWT · httpOnly · RBAC · IP allowlist
+              </div>
+            </form>
+          </div>
 
-            <div className="text-[10px] text-cfo-text2 text-center flex items-center justify-center gap-1.5">
-              <Lock size={11} />
-              JWT · httpOnly cookie · RBAC
-            </div>
-          </form>
-        </div>
-
-        <div className="absolute bottom-5 left-0 right-0 flex justify-center gap-3 text-[10px] text-cfo-text2">
-          <StatusDot label="DuckDB online" />
-          <StatusDot label="BentoML online" />
-          <StatusDot label="Redis connected" />
+          {/* status dots */}
+          <div style={{ display: "flex", gap: 14, fontSize: 9.5, color: "var(--dk-text2)" }}>
+            <StatusDot label="Auth · Keycloak" />
+            <StatusDot label="DB · 8/8" />
+            <StatusDot label="SLA 99.97%" />
+          </div>
         </div>
       </div>
 
-      {/* RIGHT — preview / system info (light) */}
-      <div className="bg-[#f0f3f7] flex flex-col items-center justify-center p-6">
-        <div className="text-[11px] text-fin-text2 mb-3 text-center tracking-widest2">
-          AUTO-RECONCILIATION · AML · LIQUIDITY · STR
+      {/* RIGHT — marquee panel */}
+      <div style={{
+        background: "var(--dk0)",
+        padding: "48px 56px",
+        display: "flex",
+        flexDirection: "column",
+        justifyContent: "space-between",
+        position: "relative",
+        overflow: "hidden",
+      }}>
+        {/* glow */}
+        <div style={{ position: "absolute", right: -120, top: -120, width: 480, height: 480, borderRadius: "50%", background: "radial-gradient(circle, rgba(30,144,255,.16) 0%, rgba(30,144,255,0) 60%)", pointerEvents: "none" }} />
+
+        <div style={{ position: "relative" }}>
+          <div className="tiny" style={{ color: "var(--dk-text2)" }}>HÔM NAY · {new Date().toLocaleDateString("vi-VN")}</div>
+          <div style={{ fontFamily: "var(--display)", fontSize: 34, fontWeight: 600, color: "var(--dk-text0)", lineHeight: 1.1, marginTop: 12, letterSpacing: "-.015em", maxWidth: 520 }}>
+            Khớp <span style={{ color: "var(--dk-teal)" }}>96.5%</span> giao dịch tự động.
+            Còn <span style={{ color: "#f5a623" }}>30 mục</span> chờ kế toán xử lý.
+          </div>
+          <div style={{ fontSize: 12, color: "var(--dk-text1)", marginTop: 14, lineHeight: 1.7, maxWidth: 480 }}>
+            Engine đối soát chạy 06:00 ICT mỗi ngày. Sao kê VCB · CTB · Binance được đối chiếu với sổ nội bộ qua 12 luật khớp + ML tolerance.
+          </div>
         </div>
-        <div className="bg-white border border-fin-border rounded-md w-full max-w-[360px] overflow-hidden shadow-[0_4px_20px_rgba(0,0,0,0.08)]">
-          <div className="px-4 py-3.5 border-b border-fin-border flex items-center gap-2">
-            <span
-              className={cn(
-                "w-2 h-2 rounded-full",
-                roleHint === "FINANCE" ? "bg-fin-green-md" : "bg-fin-blue-md"
-              )}
-            />
-            <div className="font-display text-[13px] font-medium text-fin-text0">
-              {roleHint === "FINANCE" ? "Finance workspace" : "Executive dashboard"}
+
+        <div style={{ position: "relative", display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 10, marginTop: 32 }}>
+          {[
+            { l: "MATCHED", v: "847", s: "+11 / hôm qua", c: "var(--dk-teal)" },
+            { l: "PARTIAL", v: "23", s: "±0.5% tolerance", c: "#f5a623" },
+            { l: "UNMATCHED", v: "7", s: "manual queue", c: "#ff4a4a" },
+          ].map((m) => (
+            <div key={m.l} style={{ background: "var(--dk1)", border: "1px solid var(--dk-border)", borderRadius: 4, padding: "14px 16px" }}>
+              <div className="tiny" style={{ color: "var(--dk-text2)" }}>{m.l}</div>
+              <div style={{ fontFamily: "var(--display)", fontSize: 28, fontWeight: 600, color: m.c, marginTop: 6, lineHeight: 1 }}>{m.v}</div>
+              <div style={{ fontSize: 9.5, color: "var(--dk-text2)", marginTop: 6 }}>{m.s}</div>
             </div>
-          </div>
-          <div className="p-4">
-            <ul className="space-y-2 text-[11px] text-fin-text1">
-              {(roleHint === "FINANCE"
-                ? [
-                    "Worklist khớp giao dịch tự động ngân hàng",
-                    "Hạch toán bút toán đề xuất 1-click",
-                    "Trial balance · Account statement realtime",
-                    "Import CSV VCB / Citibank / Binance",
-                  ]
-                : [
-                    "Liquidity 24h SSE realtime",
-                    "AI Sentinel — TabNet XAI risk scoring",
-                    "STR report generator — 4 phần A/B/C/D",
-                    "AML model monitoring · drift detection",
-                  ]
-              ).map((line) => (
-                <li key={line} className="flex items-start gap-2">
-                  <span className="text-fin-green-md mt-0.5">✓</span>
-                  <span>{line}</span>
-                </li>
-              ))}
-            </ul>
-          </div>
+          ))}
         </div>
-        <div className="mt-3 text-[10px] text-fin-text3">
-          v0.1.0 · Build {new Date().toISOString().slice(0, 10)}
+
+        <div style={{ position: "relative", borderTop: "1px solid var(--dk-border)", paddingTop: 20, marginTop: 32, fontSize: 10, color: "var(--dk-text2)", display: "flex", gap: 18 }}>
+          <span>Chứng nhận: ISO 27001 · PCI-DSS L1</span>
+          <span>·</span>
+          <span>SOC2 Type II</span>
+          <span style={{ marginLeft: "auto" }}>© 2024 LedgerX. v3.4.1 · build 8821a</span>
         </div>
       </div>
     </div>
   );
 }
 
-function RoleChip({
-  role,
-  active,
-  label,
-  desc,
-  onClick,
-}: {
-  role: RoleHint;
-  active: boolean;
-  label: string;
-  desc: string;
-  onClick: () => void;
-}) {
-  const activeCls =
-    role === "FINANCE"
-      ? "border-cfo-teal-dim bg-cfo-teal-dim text-cfo-teal"
-      : "border-cfo-blue-dim bg-cfo-blue-dim text-cfo-blue";
+function RoleChip({ label, desc, active, onClick }: { label: string; desc: string; active: boolean; onClick: () => void }) {
   return (
-    <button
-      type="button"
+    <div
       onClick={onClick}
-      className={cn(
-        "px-2.5 py-2 border rounded-sm cursor-pointer text-center transition-all",
-        active
-          ? activeCls
-          : "border-cfo-border2 text-cfo-text1 hover:border-cfo-blue-dim hover:bg-cfo-bg2"
-      )}
+      style={{
+        padding: "9px 12px",
+        border: "1px solid " + (active ? "var(--dk-blue-d)" : "var(--dk-border2)"),
+        background: active ? "rgba(30,144,255,.12)" : "transparent",
+        color: active ? "var(--dk-blue)" : "var(--dk-text1)",
+        borderRadius: 3,
+        cursor: "pointer",
+        textAlign: "left",
+      }}
     >
-      <div className="text-[11px] font-medium">{label}</div>
-      <div className="text-[9px] mt-0.5 opacity-80">{desc}</div>
-    </button>
+      <div style={{ fontSize: 11, fontWeight: 600, letterSpacing: ".02em" }}>{label}</div>
+      <div style={{ fontSize: 9.5, opacity: 0.85, marginTop: 1 }}>{desc}</div>
+    </div>
   );
 }
 
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
+function DKField({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <label className="block mb-3.5">
-      <div className="text-[10px] text-cfo-text1 tracking-widest2 mb-1.5">{label}</div>
+    <div>
+      <div style={{ fontSize: 9.5, color: "var(--dk-text1)", letterSpacing: ".1em", textTransform: "uppercase", marginBottom: 6, fontWeight: 500 }}>{label}</div>
       {children}
-    </label>
+    </div>
   );
 }
 
 function StatusDot({ label }: { label: string }) {
   return (
-    <span className="inline-flex items-center">
-      <span className="w-1.5 h-1.5 rounded-full bg-cfo-teal mr-1" />
+    <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+      <i style={{ display: "inline-block", width: 5, height: 5, borderRadius: "50%", background: "var(--dk-teal)" }} />
       {label}
     </span>
   );
