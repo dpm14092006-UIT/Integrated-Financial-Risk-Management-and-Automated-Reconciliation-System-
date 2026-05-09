@@ -1,0 +1,76 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  * {
+    box-sizing: border-box;
+  }
+  body {
+    margin: 0;
+    font-family: var(--font-mono), "IBM Plex Mono", ui-monospace, monospace;
+    font-size: 12px;
+    background: #f4f6f9;
+    color: #111827;
+    -webkit-font-smoothing: antialiased;
+  }
+  body.theme-cfo {
+    background: #080d14;
+    color: #e8f0f8;
+  }
+}
+
+@layer components {
+  /* Dense table convention — header 9px uppercase, row 34px */
+  .tbl-head {
+    @apply px-2.5 py-1.5 text-left font-normal text-[9px] tracking-widest2 uppercase whitespace-nowrap;
+  }
+  .tbl-cell {
+    @apply px-2.5 py-1.5 align-middle;
+  }
+
+  /* Chips */
+  .chip {
+    @apply inline-flex items-center gap-1 px-2 py-0.5 rounded-sm text-[9px] font-medium tracking-wide;
+  }
+
+  /* Buttons */
+  .btn-base {
+    @apply font-mono text-[11px] px-3 py-1.5 rounded-sm cursor-pointer border transition-all duration-150 disabled:opacity-50 disabled:cursor-not-allowed;
+  }
+  .journal-input {
+    @apply w-full bg-fin-bg0 border border-fin-border rounded-sm px-2 py-1 font-mono text-[11px] text-fin-text0 outline-none focus:border-fin-green-md;
+  }
+}
+
+/* ---------- LEGACY classes (kept for Phase-2 pages still using globals.css)  --------- */
+/* Will be removed in Phase 3 cleanup. */
+:root {
+  --legacy-line: #dde3ea;
+  --legacy-muted: #6b7280;
+}
+.spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid rgba(255, 255, 255, 0.4);
+  border-top-color: #ffffff;
+  border-radius: 999px;
+  animation: legacy-spin 0.8s linear infinite;
+  display: inline-block;
+}
+@keyframes legacy-spin {
+  to { transform: rotate(360deg); }
+}
+/* shells used by ManualMatchDrawer / XAIModal until restyled */
+.dialog-backdrop {
+  position: fixed; inset: 0; z-index: 50; display: grid; place-items: center;
+  background: rgba(11, 17, 22, 0.42); padding: 24px;
+}
+.sheet {
+  position: fixed; top: 0; right: 0; z-index: 40; width: min(800px, 96vw); height: 100vh;
+  background: #fff; border-left: 1px solid var(--legacy-line); padding: 20px;
+  box-shadow: -16px 0 40px rgba(0,0,0,0.08);
+}
+.empty-state { color: var(--legacy-muted); font-size: 12px; }
+.error-banner { background:#ffecec;color:#b71c1c;padding:8px 12px;border-radius:6px;font-size:12px; }
+.error { color:#d64545;font-size:11px; }

@@ -1,0 +1,55 @@
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Literal
+from uuid import UUID
+
+from pydantic import BaseModel
+
+
+BankCode = Literal["VCB", "CTB", "BINANCE"]
+ResolveAction = Literal["accept", "reject", "manual"]
+ReconStatus = Literal["MATCHED", "PARTIAL", "UNMATCHED", "PENDING", "PENDING_MANUAL"]
+
+
+class IngestResult(BaseModel):
+    bank_code: BankCode
+    rows_imported: int
+    rows_skipped: int
+    file_path: str
+
+
+class ReconciliationSummary(BaseModel):
+    matched: int
+    partial: int
+    unmatched: int
+    total: int
+    run_at: datetime
+
+
+class ReconciliationResult(BaseModel):
+    id: UUID
+    transaction_id: UUID | None
+    statement_id: UUID
+    match_type: ReconStatus
+    difference_amount: Decimal
+    difference_reason: str | None = None
+    resolved_by: str | None = None
+    assigned_to: str | None = None
+    resolved_at: datetime | None = None
+    created_at: datetime
+
+
+class ReconciliationRunRequest(BaseModel):
+    from_date: date
+    to_date: date
+    bank_code: BankCode
+
+
+class ResolveReconciliationRequest(BaseModel):
+    action: ResolveAction
+    # Fix: resolved_by removed — derived from the authenticated JWT token so the
+    # audit trail cannot be spoofed by a client-supplied value.
+
+
+class ReconciliationEvent(BaseModel):
+    summary: ReconciliationSummary

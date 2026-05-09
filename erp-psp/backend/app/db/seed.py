@@ -1,0 +1,249 @@
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from uuid import uuid4
+
+import duckdb
+from passlib.context import CryptContext
+
+from app.db.migrations import create_all_tables
+
+password_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def seed_psp_data(conn: duckdb.DuckDBPyConnection) -> None:
+    create_all_tables(conn)
+    _seed_accounts(conn)
+    _seed_users(conn)
+    _seed_merchants(conn)
+    _seed_fiscal_periods(conn)
+    _seed_approval_thresholds(conn)
+    _seed_recon_tolerance(conn)
+    _seed_blacklist_samples(conn)
+    _seed_fx_rates(conn)
+
+
+# ── ACCOUNTS ──────────────────────────────────────────────────────────────────
+
+def _seed_accounts(conn: duckdb.DuckDBPyConnection) -> None:
+    # (code, name, type, currency, parent, normal_balance)
+    accounts = [
+        ("1111", "Tiền mặt",                   "ASSET",     "VND",  None, "DEBIT"),
+        ("1121", "VCB VND",                     "ASSET",     "VND",  None, "DEBIT"),
+        ("1122", "Citibank USD",                "ASSET",     "USD",  None, "DEBIT"),
+        ("1123", "Binance USDT",                "ASSET",     "USDT", None, "DEBIT"),
+        ("1131", "E-wallet Clearing",           "ASSET",     "VND",  None, "DEBIT"),
+        ("1281", "Payment Gateway Clearing",    "ASSET",     "VND",  None, "DEBIT"),
+        ("131",  "Merchant Receivable",         "ASSET",     "VND",  None, "DEBIT"),
+        ("1388", "Other Receivables",           "ASSET",     "VND",  None, "DEBIT"),
+        ("331",  "Merchant Payable",            "LIABILITY", "VND",  None, "CREDIT"),
+        ("3331", "VAT Payable",                 "LIABILITY", "VND",  None, "CREDIT"),
+        ("3388", "Other Payables",              "LIABILITY", "VND",  None, "CREDIT"),
+        ("411",  "Owner Equity",                "EQUITY",    "VND",  None, "CREDIT"),
+        ("421",  "Retained Earnings",           "EQUITY",    "VND",  None, "CREDIT"),
+        ("511",  "Transaction Fee Revenue",     "REVENUE",   "VND",  None, "CREDIT"),
+        ("512",  "FX Revenue",                  "REVENUE",   "VND",  None, "CREDIT"),
+        ("515",  "Interest Income",             "REVENUE",   "VND",  None, "CREDIT"),
+        ("611",  "Acquiring Bank Fee",          "EXPENSE",   "VND",  None, "DEBIT"),
+        ("612",  "Card Network Fee",            "EXPENSE",   "VND",  None, "DEBIT"),
+        ("613",  "Bank Service Fee",            "EXPENSE",   "VND",  None, "DEBIT"),
+        ("635",  "FX Loss",                     "EXPENSE",   "VND",  None, "DEBIT"),
+        ("641",  "Marketing Cost",              "EXPENSE",   "VND",  None, "DEBIT"),
+        ("642",  "Compliance Cost",             "EXPENSE",   "VND",  None, "DEBIT"),
+        ("811",  "Fraud Loss",                  "EXPENSE",   "VND",  None, "DEBIT"),
+        ("821",  "Chargeback Loss",             "EXPENSE",   "VND",  None, "DEBIT"),
+        ("831",  "Unrealized FX Gain/Loss",     "EXPENSE",   "VND",  None, "DEBIT"),
+    ]
+    for code, name, account_type, currency, parent_id, normal_balance in accounts:
+        conn.execute(
+            """
+            INSERT INTO accounts (id, code, name, account_type, currency, parent_id, normal_balance, is_active, created_at)
+            SELECT ?, ?, ?, ?, ?, ?, ?, TRUE, ?
+            WHERE NOT EXISTS (SELECT 1 FROM accounts WHERE code = ?)
+            """,
+            [str(uuid4()), code, name, account_type, currency, parent_id, normal_balance, utcnow(), code],
+        )
+
+
+# ── USERS ─────────────────────────────────────────────────────────────────────
+
+def _seed_users(conn: duckdb.DuckDBPyConnection) -> None:
+    users = [
+        ("admin@psp.vn",       "admin@psp.vn",       "ADMIN",             "Administrator"),
+        ("finance@psp.vn",     "finance@psp.vn",     "FINANCE",           "Kế toán viên"),
+        ("cfo@psp.vn",         "cfo@psp.vn",         "CFO",               "CFO"),
+        ("chief@psp.vn",       "chief@psp.vn",       "CHIEF_ACCOUNTANT",  "Kế toán trưởng"),
+        ("compliance@psp.vn",  "compliance@psp.vn",  "COMPLIANCE",        "Compliance Officer"),
+        ("viewer@psp.vn",      "viewer@psp.vn",       "VIEWER",            "Viewer"),
+    ]
+    for email, password, role, full_name in users:
+        hashed = password_context.hash(password)
+        conn.execute(
+            """
+            INSERT INTO users (id, email, hashed_password, role, full_name, is_active, created_at)
+            SELECT ?, ?, ?, ?, ?, TRUE, ?
+            WHERE NOT EXISTS (SELECT 1 FROM users WHERE email = ?)
+            """,
+            [str(uuid4()), email, hashed, role, full_name, utcnow(), email],
+        )
+        conn.execute(
+            "UPDATE users SET hashed_password = ?, role = ?, full_name = ? WHERE email = ?",
+            [hashed, role, full_name, email],
+        )
+
+
+# ── MERCHANTS ─────────────────────────────────────────────────────────────────
+
+def _seed_merchants(conn: duckdb.DuckDBPyConnection) -> None:
+    merchants = [
+        ("MRC001", "Saigon Retail Hub",         "VCB",    "0123456789",    "VND",  "STANDARD"),
+        ("MRC002", "Hanoi Digital Mart",         "CTB",    "9988776655",    "VND",  "STANDARD"),
+        ("MRC003", "Da Nang Travel Pay",         "VCB",    "1029384756",    "VND",  "ELEVATED"),
+        ("MRC004", "Mekong Game Studio",         "TCB",    "6677889900",    "VND",  "STANDARD"),
+        ("MRC005", "Cross Border Crypto Shop",   "BINANCE","USDT-WALLET-001","USDT","HIGH"),
+    ]
+    for merchant in merchants:
+        conn.execute(
+            """
+            INSERT INTO merchant_counterparties (id, merchant_code, name, settlement_bank, settlement_account, currency, risk_tier, created_at)
+            SELECT ?, ?, ?, ?, ?, ?, ?, ?
+            WHERE NOT EXISTS (SELECT 1 FROM merchant_counterparties WHERE merchant_code = ?)
+            """,
+            [str(uuid4()), *merchant, utcnow(), merchant[0]],
+        )
+
+
+# ── FISCAL PERIODS ────────────────────────────────────────────────────────────
+
+def _seed_fiscal_periods(conn: duckdb.DuckDBPyConnection) -> None:
+    periods = [
+        ("2026-01", "2026-01-01", "2026-01-31", "LOCKED"),
+        ("2026-02", "2026-02-01", "2026-02-28", "LOCKED"),
+        ("2026-03", "2026-03-01", "2026-03-31", "LOCKED"),
+        ("2026-04", "2026-04-01", "2026-04-30", "LOCKED"),
+        ("2026-05", "2026-05-01", "2026-05-31", "OPEN"),
+        ("2026-06", "2026-06-01", "2026-06-30", "OPEN"),
+    ]
+    for name, start, end, status in periods:
+        conn.execute(
+            """
+            INSERT INTO fiscal_periods (id, period_name, start_date, end_date, status, created_at)
+            SELECT ?, ?, ?, ?, ?, ?
+            WHERE NOT EXISTS (SELECT 1 FROM fiscal_periods WHERE period_name = ?)
+            """,
+            [str(uuid4()), name, start, end, status, utcnow(), name],
+        )
+
+
+# ── APPROVAL THRESHOLDS ───────────────────────────────────────────────────────
+
+def _seed_approval_thresholds(conn: duckdb.DuckDBPyConnection) -> None:
+    # VND thresholds (in đồng)
+    thresholds = [
+        # entity_type,          currency, auto_approve,    accountant,       chief_accountant,  cfo_above
+        ("JOURNAL_ENTRY",       "VND",    0,               500_000_000,       2_000_000_000,     10_000_000_000),
+        ("BILL_PAYMENT",        "VND",    10_000_000,      500_000_000,       2_000_000_000,     10_000_000_000),
+        ("RECON_ADJUSTMENT",    "VND",    5_000_000,       100_000_000,       500_000_000,       2_000_000_000),
+        ("JOURNAL_ENTRY",       "USD",    0,               20_000,            80_000,             400_000),
+        ("BILL_PAYMENT",        "USD",    500,             20_000,            80_000,             400_000),
+    ]
+    for entity_type, currency, auto_approve, accountant, chief, cfo_above in thresholds:
+        conn.execute(
+            """
+            INSERT INTO approval_thresholds (
+                id, entity_type, currency,
+                auto_approve_limit, accountant_limit,
+                chief_accountant_limit, cfo_required_above,
+                updated_by, updated_at
+            )
+            SELECT ?, ?, ?, ?, ?, ?, ?, 'system', ?
+            WHERE NOT EXISTS (
+                SELECT 1 FROM approval_thresholds WHERE entity_type = ? AND currency = ?
+            )
+            """,
+            [str(uuid4()), entity_type, currency, auto_approve, accountant, chief, cfo_above, utcnow(), entity_type, currency],
+        )
+
+
+# ── RECONCILIATION TOLERANCE CONFIG ──────────────────────────────────────────
+
+def _seed_recon_tolerance(conn: duckdb.DuckDBPyConnection) -> None:
+    # bank_code, channel, currency, tolerance_pct (%), date_tolerance_days
+    configs = [
+        # Global default
+        (None,       None,     None,   0.005, 3),
+        # VCB — tighter tolerance, same-day settlement
+        ("VCB",      None,     "VND",  0.003, 1),
+        # Citibank USD — wider tolerance for FX rounding
+        ("CTB",      None,     "USD",  0.010, 2),
+        # Binance USDT — crypto, very tight tolerance, T+0
+        ("BINANCE",  "CRYPTO", "USDT", 0.001, 0),
+        # E-wallet channel
+        (None,       "EWALLET","VND",  0.005, 1),
+    ]
+    for bank_code, channel, currency, tol_pct, date_days in configs:
+        conn.execute(
+            """
+            INSERT INTO recon_tolerance_config (id, bank_code, channel, currency, tolerance_pct, date_tolerance_days, updated_by, updated_at)
+            SELECT ?, ?, ?, ?, ?, ?, 'system', ?
+            WHERE NOT EXISTS (
+                SELECT 1 FROM recon_tolerance_config
+                WHERE (bank_code IS NOT DISTINCT FROM ?)
+                  AND (channel IS NOT DISTINCT FROM ?)
+                  AND (currency IS NOT DISTINCT FROM ?)
+            )
+            """,
+            [str(uuid4()), bank_code, channel, currency, tol_pct, date_days, utcnow(), bank_code, channel, currency],
+        )
+
+
+# ── BLACKLIST SAMPLE ENTRIES ──────────────────────────────────────────────────
+
+def _seed_blacklist_samples(conn: duckdb.DuckDBPyConnection) -> None:
+    entries = [
+        ("COUNTERPARTY_ACCOUNT", "9999888877776666", "INTERNAL_BLACKLIST", "Known fraud account",            "CRITICAL"),
+        ("COUNTERPARTY_ACCOUNT", "1234567890123456", "INTERNAL_BLACKLIST", "Reported by compliance team",    "HIGH"),
+        ("MERCHANT_CODE",        "MRC_SUSPENDED_01", "INTERNAL_BLACKLIST", "Suspended for AML violation",    "CRITICAL"),
+        ("COUNTRY",              "KP",               "UN_SANCTIONS",       "North Korea — UNSC sanctions",   "CRITICAL"),
+        ("COUNTRY",              "IR",               "OFAC",               "Iran — OFAC sanctions",          "CRITICAL"),
+        ("NAME_FUZZY",           "SHELL CORP",       "SBV_WATCHLIST",      "Shell company pattern",          "MEDIUM"),
+    ]
+    for entry_type, value, list_name, reason, severity in entries:
+        conn.execute(
+            """
+            INSERT INTO blacklist_entries (id, entry_type, value, list_name, reason, severity, is_active, added_by, added_at)
+            SELECT ?, ?, ?, ?, ?, ?, TRUE, 'system', ?
+            WHERE NOT EXISTS (
+                SELECT 1 FROM blacklist_entries WHERE value = ? AND list_name = ?
+            )
+            """,
+            [str(uuid4()), entry_type, value, list_name, reason, severity, utcnow(), value, list_name],
+        )
+
+
+# ── FX RATES (sample) ─────────────────────────────────────────────────────────
+
+def _seed_fx_rates(conn: duckdb.DuckDBPyConnection) -> None:
+    rates = [
+        ("2026-05-09", "USD",  "VND",  25_450.0,  "SBV"),
+        ("2026-05-09", "USDT", "VND",  25_400.0,  "MANUAL"),
+        ("2026-05-09", "EUR",  "VND",  27_200.0,  "ECB"),
+        ("2026-05-08", "USD",  "VND",  25_430.0,  "SBV"),
+        ("2026-05-07", "USD",  "VND",  25_410.0,  "SBV"),
+    ]
+    for rate_date, from_ccy, to_ccy, rate, source in rates:
+        conn.execute(
+            """
+            INSERT INTO fx_rates (id, rate_date, from_currency, to_currency, rate, source, created_at)
+            SELECT ?, ?, ?, ?, ?, ?, ?
+            WHERE NOT EXISTS (
+                SELECT 1 FROM fx_rates
+                WHERE rate_date = ? AND from_currency = ? AND to_currency = ? AND source = ?
+            )
+            """,
+            [str(uuid4()), rate_date, from_ccy, to_ccy, rate, source, utcnow(), rate_date, from_ccy, to_ccy, source],
+        )

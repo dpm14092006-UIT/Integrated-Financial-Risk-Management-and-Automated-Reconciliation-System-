@@ -1,0 +1,40 @@
+{
+  "name": "erp-psp-frontend",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev -p 3001",
+    "build": "next build",
+    "start": "next start -p 3001",
+    "lint": "next lint"
+  },
+  "dependencies": {
+    "@hookform/resolvers": "3.6.0",
+    "@tanstack/react-query": "5.51.1",
+    "@tanstack/react-table": "8.20.5",
+    "@tanstack/react-virtual": "3.10.8",
+    "axios": "1.7.2",
+    "comlink": "4.4.1",
+    "jose": "^5.9.6",
+    "lucide-react": "0.468.0",
+    "next": "14.2.3",
+    "react": "18.2.0",
+    "react-dom": "18.2.0",
+    "react-hook-form": "7.52.1",
+    "recharts": "2.12.7",
+    "sonner": "1.5.0",
+    "zod": "3.23.8",
+    "zustand": "4.5.5"
+  },
+  "devDependencies": {
+    "@types/node": "20.12.7",
+    "@types/react": "18.2.79",
+    "@types/react-dom": "18.2.25",
+    "autoprefixer": "^10.5.0",
+    "eslint": "8.57.0",
+    "eslint-config-next": "14.2.3",
+    "shadcn-ui": "0.9.4",
+    "tailwindcss": "3.4.9",
+    "typescript": "5.4.5"
+  }
+}

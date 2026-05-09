@@ -1,0 +1,494 @@
+from __future__ import annotations
+
+import duckdb
+
+
+def create_all_tables(conn: duckdb.DuckDBPyConnection) -> None:
+    # DuckDB: no FK enforcement. All relationship columns are enforced by application services.
+    statements = [
+        # ── ACCOUNTS ─────────────────────────────────────────────────────────
+        """
+        CREATE TABLE IF NOT EXISTS accounts (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            code VARCHAR(20) UNIQUE NOT NULL,
+            name VARCHAR NOT NULL,
+            account_type VARCHAR NOT NULL CHECK (account_type IN ('ASSET', 'LIABILITY', 'EQUITY', 'REVENUE', 'EXPENSE')),
+            currency VARCHAR NOT NULL DEFAULT 'VND',
+            parent_id UUID,
+            normal_balance VARCHAR NOT NULL DEFAULT 'DEBIT' CHECK (normal_balance IN ('DEBIT', 'CREDIT')),
+            fsr_mapping VARCHAR,
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+        "COMMENT ON TABLE accounts IS 'Chart of accounts. normal_balance: ASSET/EXPENSE = DEBIT, LIABILITY/EQUITY/REVENUE = CREDIT.'",
+
+        # ── FISCAL PERIODS ────────────────────────────────────────────────────
+        """
+        CREATE TABLE IF NOT EXISTS fiscal_periods (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            period_name VARCHAR NOT NULL,
+            start_date DATE NOT NULL,
+            end_date DATE NOT NULL,
+            status VARCHAR NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN', 'CLOSING', 'LOCKED')),
+            locked_by VARCHAR,
+            locked_at TIMESTAMPTZ,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+        "COMMENT ON TABLE fiscal_periods IS 'Accounting period control. LOCKED periods reject new journal entries. Reopening requires Chief Accountant approval and is recorded in audit_trail.'",
+
+        # ── JOURNAL ENTRIES (with DRAFT, maker-checker, reversing) ───────────
+        """
+        CREATE TABLE IF NOT EXISTS journal_entries (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            entry_date DATE NOT NULL,
+            posting_date DATE,
+            reference VARCHAR NOT NULL,
+            description VARCHAR NOT NULL,
+            created_by VARCHAR NOT NULL,
+            status VARCHAR NOT NULL DEFAULT 'DRAFT'
+                CHECK (status IN ('DRAFT', 'PENDING_APPROVAL', 'POSTED', 'REVERSED', 'REJECTED')),
+            approved_by VARCHAR,
+            approved_at TIMESTAMPTZ,
+            rejected_by VARCHAR,
+            rejection_reason VARCHAR,
+            is_reversing BOOLEAN NOT NULL DEFAULT FALSE,
+            original_entry_id UUID,
+            fiscal_period_id UUID,
+            approval_level_required VARCHAR CHECK (approval_level_required IN ('AUTO', 'ACCOUNTANT', 'CHIEF_ACCOUNTANT', 'CFO')),
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+        "COMMENT ON TABLE journal_entries IS 'Append-only ledger. POSTED entries are immutable — only REVERSING entries can offset them. original_entry_id links reversals to originals. approved_by != created_by enforces maker-checker.'",
+
+        # ── JOURNAL LINES ─────────────────────────────────────────────────────
+        """
+        CREATE TABLE IF NOT EXISTS journal_lines (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            entry_id UUID NOT NULL,
+            account_id UUID NOT NULL,
+            debit DECIMAL(38, 6) NOT NULL DEFAULT 0,
+            credit DECIMAL(38, 6) NOT NULL DEFAULT 0,
+            currency VARCHAR NOT NULL DEFAULT 'VND',
+            exchange_rate DECIMAL(38, 12) NOT NULL DEFAULT 1,
+            memo VARCHAR,
+            CHECK (debit >= 0),
+            CHECK (credit >= 0),
+            CHECK (NOT (debit > 0 AND credit > 0)),
+            CHECK (debit > 0 OR credit > 0)
+        )
+        """,
+        "COMMENT ON TABLE journal_lines IS 'DuckDB: no FK enforcement. Double-entry balance is validated before insert.'",
+
+        # ── JOURNAL ENTRY BALANCE VIEW ────────────────────────────────────────
+        """
+        CREATE VIEW IF NOT EXISTS journal_entry_balance_check AS
+        SELECT
+            entry_id,
+            SUM(debit) AS total_debit,
+            SUM(credit) AS total_credit,
+            SUM(debit) - SUM(credit) AS imbalance
+        FROM journal_lines
+        GROUP BY entry_id
+        """,
+
+        # ── APPROVAL THRESHOLDS ───────────────────────────────────────────────
+        """
+        CREATE TABLE IF NOT EXISTS approval_thresholds (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            entity_type VARCHAR NOT NULL CHECK (entity_type IN ('JOURNAL_ENTRY', 'BILL_PAYMENT', 'RECON_ADJUSTMENT')),
+            currency VARCHAR NOT NULL DEFAULT 'VND',
+            auto_approve_limit DECIMAL(38, 6) NOT NULL DEFAULT 0,
+            accountant_limit DECIMAL(38, 6) NOT NULL DEFAULT 500000000,
+            chief_accountant_limit DECIMAL(38, 6) NOT NULL DEFAULT 5000000000,
+            cfo_required_above DECIMAL(38, 6) NOT NULL DEFAULT 10000000000,
+            updated_by VARCHAR NOT NULL DEFAULT 'system',
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+        "COMMENT ON TABLE approval_thresholds IS 'Configurable approval matrix per entity type and currency. Values in base currency units.'",
+
+        # ── AUDIT TRAIL (field-level) ─────────────────────────────────────────
+        """
+        CREATE TABLE IF NOT EXISTS audit_trail (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            entity_type VARCHAR NOT NULL,
+            entity_id UUID NOT NULL,
+            action VARCHAR NOT NULL CHECK (action IN ('CREATE', 'UPDATE', 'DELETE', 'APPROVE', 'REJECT', 'REVERSE', 'LOCK', 'UNLOCK', 'REOPEN')),
+            performed_by VARCHAR NOT NULL,
+            performed_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            field_name VARCHAR,
+            old_value VARCHAR,
+            new_value VARCHAR,
+            reason VARCHAR,
+            ip_address VARCHAR,
+            session_id VARCHAR
+        )
+        """,
+        "COMMENT ON TABLE audit_trail IS 'Immutable field-level audit log. Never update or delete rows. Entity types: journal_entry, journal_line, reconciliation_result, bill, invoice, str_report, fiscal_period, blacklist_entry.'",
+
+        # ── BLACKLIST / SANCTION ENTRIES ──────────────────────────────────────
+        """
+        CREATE TABLE IF NOT EXISTS blacklist_entries (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            entry_type VARCHAR NOT NULL CHECK (entry_type IN ('COUNTERPARTY_ACCOUNT', 'MERCHANT_CODE', 'BANK_CODE', 'IBAN', 'COUNTRY', 'NAME_FUZZY')),
+            value VARCHAR NOT NULL,
+            list_name VARCHAR NOT NULL CHECK (list_name IN ('INTERNAL_BLACKLIST', 'OFAC', 'UN_SANCTIONS', 'EU_SANCTIONS', 'SBV_WATCHLIST')),
+            reason VARCHAR,
+            severity VARCHAR NOT NULL DEFAULT 'HIGH' CHECK (severity IN ('MEDIUM', 'HIGH', 'CRITICAL')),
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+            added_by VARCHAR NOT NULL,
+            added_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            expires_at TIMESTAMPTZ
+        )
+        """,
+        "COMMENT ON TABLE blacklist_entries IS 'Pre-screening blacklist and sanction list entries. CRITICAL severity triggers immediate ON_HOLD without ML scoring.'",
+
+        # ── TRANSACTIONS ──────────────────────────────────────────────────────
+        """
+        CREATE TABLE IF NOT EXISTS transactions (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            txn_ref VARCHAR UNIQUE NOT NULL,
+            txn_date TIMESTAMPTZ NOT NULL,
+            value_date DATE,
+            amount DECIMAL(38, 6) NOT NULL,
+            currency VARCHAR NOT NULL,
+            channel VARCHAR NOT NULL CHECK (channel IN ('FIAT', 'EWALLET', 'CRYPTO')),
+            direction VARCHAR NOT NULL CHECK (direction IN ('INBOUND', 'OUTBOUND')),
+            txn_type VARCHAR NOT NULL DEFAULT 'NORMAL'
+                CHECK (txn_type IN ('NORMAL', 'CHARGEBACK', 'REFUND', 'REVERSAL', 'SETTLEMENT', 'FEE')),
+            original_txn_ref VARCHAR,
+            counterparty_bank VARCHAR,
+            counterparty_account VARCHAR,
+            merchant_code VARCHAR,
+            transaction_status VARCHAR NOT NULL DEFAULT 'RECEIVED'
+                CHECK (transaction_status IN ('RECEIVED', 'VALIDATING', 'VALIDATION_FAILED', 'VALIDATED', 'PRE_SCREENING', 'BLOCKED', 'PROCESSING', 'ON_HOLD', 'COMPLETED', 'FAILED', 'CLOSED')),
+            ledger_status VARCHAR NOT NULL DEFAULT 'NONE'
+                CHECK (ledger_status IN ('NONE', 'DRAFT', 'PENDING_APPROVAL', 'POSTED', 'REVERSED', 'REJECTED')),
+            risk_status VARCHAR NOT NULL DEFAULT 'UNSCORED'
+                CHECK (risk_status IN ('UNSCORED', 'PRE_SCREENING', 'BLOCKED', 'CLEARED', 'ML_SCORING', 'SCORED', 'FALLBACK_SCORED', 'UNDER_REVIEW', 'REVIEWED')),
+            workflow_status VARCHAR NOT NULL DEFAULT 'NONE'
+                CHECK (workflow_status IN ('NONE', 'AUTO_PROCESSED', 'IN_WORKLIST', 'ASSIGNED', 'IN_PROGRESS', 'ESCALATED', 'CFO_REVIEW', 'RESOLVED')),
+            compliance_status VARCHAR NOT NULL DEFAULT 'NOT_APPLICABLE'
+                CHECK (compliance_status IN ('NOT_APPLICABLE', 'FLAGGED', 'UNDER_INVESTIGATION', 'CLEARED', 'STR_DRAFTED', 'STR_PENDING_REVIEW', 'STR_APPROVED', 'STR_SUBMITTED', 'STR_ACKNOWLEDGED')),
+            classification VARCHAR,
+            pre_screen_result VARCHAR,
+            risk_score DOUBLE,
+            risk_reason_codes VARCHAR,
+            sla_deadline TIMESTAMPTZ,
+            assigned_to VARCHAR,
+            raw_payload VARCHAR,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            CHECK (amount >= 0)
+        )
+        """,
+        "COMMENT ON TABLE transactions IS 'Append-only payment transactions with separate status fields for each lifecycle domain. txn_type CHARGEBACK/REFUND/REVERSAL references original_txn_ref.'",
+
+        # ── BANK STATEMENTS ───────────────────────────────────────────────────
+        """
+        CREATE TABLE IF NOT EXISTS bank_statements (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            statement_ref VARCHAR NOT NULL,
+            bank_code VARCHAR NOT NULL,
+            txn_date DATE NOT NULL,
+            value_date DATE,
+            posting_date DATE,
+            amount DECIMAL(38, 6) NOT NULL,
+            currency VARCHAR NOT NULL,
+            description VARCHAR NOT NULL,
+            txn_type VARCHAR NOT NULL DEFAULT 'NORMAL'
+                CHECK (txn_type IN ('NORMAL', 'CHARGEBACK', 'REFUND', 'REVERSAL', 'FEE', 'SETTLEMENT')),
+            original_ref VARCHAR,
+            matched_status VARCHAR NOT NULL DEFAULT 'PENDING'
+                CHECK (matched_status IN ('MATCHED', 'PARTIAL', 'UNMATCHED', 'PENDING', 'DUPLICATE')),
+            content_hash VARCHAR,
+            file_hash VARCHAR,
+            imported_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            imported_by VARCHAR
+        )
+        """,
+        "COMMENT ON TABLE bank_statements IS 'Bank statement lines. content_hash deduplicates rows within a file. file_hash deduplicates entire import files. value_date used for T+N settlement matching.'",
+
+        # ── IMPORT FILE LOG (duplicate detection) ─────────────────────────────
+        """
+        CREATE TABLE IF NOT EXISTS statement_imports (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            file_name VARCHAR NOT NULL,
+            file_hash VARCHAR UNIQUE NOT NULL,
+            bank_code VARCHAR NOT NULL,
+            rows_imported INTEGER NOT NULL DEFAULT 0,
+            rows_skipped INTEGER NOT NULL DEFAULT 0,
+            imported_by VARCHAR NOT NULL,
+            imported_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+        "COMMENT ON TABLE statement_imports IS 'Import ledger. file_hash (SHA-256) prevents duplicate CSV imports. Unique constraint on file_hash.'",
+
+        # ── RECONCILIATION RESULTS ────────────────────────────────────────────
+        """
+        CREATE TABLE IF NOT EXISTS reconciliation_results (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            statement_id UUID NOT NULL,
+            transaction_id UUID,
+            recon_group_id UUID,
+            match_type VARCHAR NOT NULL
+                CHECK (match_type IN ('MATCHED', 'PARTIAL', 'UNMATCHED', 'PENDING', 'PENDING_MANUAL', 'EXCEPTION', 'DUPLICATE')),
+            match_cardinality VARCHAR NOT NULL DEFAULT 'ONE_TO_ONE'
+                CHECK (match_cardinality IN ('ONE_TO_ONE', 'ONE_TO_MANY', 'MANY_TO_ONE', 'MANY_TO_MANY')),
+            difference_amount DECIMAL(38, 6) NOT NULL DEFAULT 0,
+            difference_reason VARCHAR
+                CHECK (difference_reason IS NULL OR difference_reason IN (
+                    'BANK_FEE', 'MDR', 'FX_DIFFERENCE', 'ROUNDING', 'TAX', 'CHARGEBACK', 'REFUND', 'UNKNOWN'
+                )),
+            tolerance_applied DECIMAL(38, 6),
+            resolved_by VARCHAR,
+            assigned_to VARCHAR,
+            resolved_at TIMESTAMPTZ,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+        "COMMENT ON TABLE reconciliation_results IS 'Stores result per statement-line. recon_group_id links many-to-one or one-to-many batches.'",
+
+        # ── RECONCILIATION GROUP (many-to-one / one-to-many) ─────────────────
+        """
+        CREATE TABLE IF NOT EXISTS reconciliation_groups (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            group_type VARCHAR NOT NULL CHECK (group_type IN ('ONE_TO_MANY', 'MANY_TO_ONE', 'SPLIT_SETTLEMENT')),
+            statement_ids VARCHAR NOT NULL DEFAULT '[]',
+            transaction_ids VARCHAR NOT NULL DEFAULT '[]',
+            total_statement_amount DECIMAL(38, 6) NOT NULL DEFAULT 0,
+            total_transaction_amount DECIMAL(38, 6) NOT NULL DEFAULT 0,
+            net_difference DECIMAL(38, 6) NOT NULL DEFAULT 0,
+            status VARCHAR NOT NULL DEFAULT 'PENDING'
+                CHECK (status IN ('PENDING', 'MATCHED', 'PARTIAL', 'ESCALATED', 'RESOLVED')),
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+        "COMMENT ON TABLE reconciliation_groups IS 'Links multiple statements to multiple transactions for batch settlement matching. statement_ids and transaction_ids stored as JSON arrays.'",
+
+        # ── MANUAL QUEUE ──────────────────────────────────────────────────────
+        """
+        CREATE TABLE IF NOT EXISTS reconciliation_manual_queue (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            result_id UUID NOT NULL,
+            assigned_to VARCHAR,
+            reason VARCHAR NOT NULL,
+            priority VARCHAR NOT NULL DEFAULT 'NORMAL' CHECK (priority IN ('LOW', 'NORMAL', 'HIGH', 'URGENT')),
+            sla_deadline TIMESTAMPTZ,
+            escalated_at TIMESTAMPTZ,
+            escalated_to VARCHAR,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+
+        # ── RECONCILIATION TOLERANCE CONFIG ───────────────────────────────────
+        """
+        CREATE TABLE IF NOT EXISTS recon_tolerance_config (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            bank_code VARCHAR,
+            channel VARCHAR,
+            currency VARCHAR,
+            tolerance_pct DECIMAL(10, 6) NOT NULL DEFAULT 0.005,
+            date_tolerance_days INTEGER NOT NULL DEFAULT 3,
+            updated_by VARCHAR NOT NULL DEFAULT 'system',
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+        "COMMENT ON TABLE recon_tolerance_config IS 'Per-bank/channel/currency tolerance override. NULL means wildcard (applies to all). Most specific match wins.'",
+
+        # ── RISK SCORES (enhanced with reason codes) ──────────────────────────
+        """
+        CREATE TABLE IF NOT EXISTS risk_scores (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            transaction_id UUID NOT NULL,
+            score DOUBLE NOT NULL CHECK (score >= 0.0 AND score <= 1.0),
+            pre_screen_score DOUBLE,
+            ml_score DOUBLE,
+            rule_score DOUBLE,
+            risk_level VARCHAR NOT NULL CHECK (risk_level IN ('LOW', 'MEDIUM', 'HIGH', 'CRITICAL')),
+            reason_codes VARCHAR NOT NULL DEFAULT '[]',
+            is_fallback BOOLEAN NOT NULL DEFAULT FALSE,
+            model_version VARCHAR NOT NULL,
+            scored_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+        "COMMENT ON TABLE risk_scores IS 'reason_codes: JSON array of rule IDs triggered (e.g. VELOCITY_ALERT, BLACKLIST_HIT). is_fallback = TRUE when ML unavailable and rule-based fallback was used.'",
+
+        # ── XAI EXPLANATIONS ──────────────────────────────────────────────────
+        """
+        CREATE TABLE IF NOT EXISTS xai_explanations (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            risk_score_id UUID NOT NULL,
+            feature_weights VARCHAR NOT NULL,
+            attention_masks VARCHAR NOT NULL,
+            explanation_text VARCHAR NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+
+        # ── STR REPORTS (full compliance workflow) ────────────────────────────
+        """
+        CREATE TABLE IF NOT EXISTS str_reports (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            transaction_id UUID NOT NULL,
+            risk_score_id UUID NOT NULL,
+            report_date DATE NOT NULL,
+            submitted_by VARCHAR NOT NULL,
+            reviewed_by VARCHAR,
+            approved_by VARCHAR,
+            status VARCHAR NOT NULL DEFAULT 'DRAFT'
+                CHECK (status IN ('DRAFT', 'PENDING_REVIEW', 'APPROVED', 'SUBMITTED', 'ACKNOWLEDGED', 'REJECTED')),
+            rejection_reason VARCHAR,
+            payload VARCHAR NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+
+        # ── USERS ─────────────────────────────────────────────────────────────
+        """
+        CREATE TABLE IF NOT EXISTS users (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            email VARCHAR UNIQUE NOT NULL,
+            hashed_password VARCHAR NOT NULL,
+            role VARCHAR NOT NULL DEFAULT 'FINANCE'
+                CHECK (role IN ('ADMIN', 'CFO', 'CHIEF_ACCOUNTANT', 'FINANCE', 'COMPLIANCE', 'VIEWER')),
+            full_name VARCHAR,
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+
+        # ── MERCHANT COUNTERPARTIES ───────────────────────────────────────────
+        """
+        CREATE TABLE IF NOT EXISTS merchant_counterparties (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            merchant_code VARCHAR UNIQUE NOT NULL,
+            name VARCHAR NOT NULL,
+            settlement_bank VARCHAR NOT NULL,
+            settlement_account VARCHAR NOT NULL,
+            currency VARCHAR NOT NULL DEFAULT 'VND',
+            risk_tier VARCHAR NOT NULL DEFAULT 'STANDARD'
+                CHECK (risk_tier IN ('STANDARD', 'ELEVATED', 'HIGH')),
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+
+        # ── FX RATES ─────────────────────────────────────────────────────────
+        """
+        CREATE TABLE IF NOT EXISTS fx_rates (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            rate_date DATE NOT NULL,
+            from_currency VARCHAR NOT NULL,
+            to_currency VARCHAR NOT NULL,
+            rate DECIMAL(38, 12) NOT NULL,
+            source VARCHAR NOT NULL DEFAULT 'SBV' CHECK (source IN ('SBV', 'ECB', 'MANUAL')),
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+        "COMMENT ON TABLE fx_rates IS 'Daily FX rates for multi-currency revaluation. source SBV = State Bank of Vietnam official rate.'",
+
+        # ── FX REVALUATION LOG ────────────────────────────────────────────────
+        """
+        CREATE TABLE IF NOT EXISTS fx_revaluation_runs (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            run_date DATE NOT NULL,
+            fiscal_period_id UUID NOT NULL,
+            currency VARCHAR NOT NULL,
+            rate_used DECIMAL(38, 12) NOT NULL,
+            unrealized_gain_loss DECIMAL(38, 6) NOT NULL DEFAULT 0,
+            journal_entry_id UUID,
+            status VARCHAR NOT NULL DEFAULT 'COMPLETED' CHECK (status IN ('COMPLETED', 'FAILED')),
+            run_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+
+        # ── INVOICES ──────────────────────────────────────────────────────────
+        """
+        CREATE TABLE IF NOT EXISTS invoices (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            invoice_ref VARCHAR,
+            merchant_id VARCHAR NOT NULL,
+            merchant VARCHAR,
+            amount DECIMAL(38, 6) NOT NULL,
+            currency VARCHAR NOT NULL DEFAULT 'VND',
+            due_date DATE NOT NULL,
+            description VARCHAR NOT NULL,
+            line_items VARCHAR NOT NULL DEFAULT '[]',
+            status VARCHAR NOT NULL DEFAULT 'DRAFT'
+                CHECK (status IN ('DRAFT', 'SENT', 'PARTIAL', 'PAID', 'OVERDUE', 'VOID')),
+            payment_ref VARCHAR,
+            paid_at TIMESTAMPTZ,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            CHECK (amount >= 0)
+        )
+        """,
+
+        # ── BILLS ─────────────────────────────────────────────────────────────
+        """
+        CREATE TABLE IF NOT EXISTS bills (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            vendor_id VARCHAR NOT NULL,
+            vendor_name VARCHAR NOT NULL,
+            amount DECIMAL(38, 6) NOT NULL,
+            currency VARCHAR NOT NULL DEFAULT 'VND',
+            due_date DATE NOT NULL,
+            bill_ref VARCHAR UNIQUE NOT NULL,
+            category VARCHAR NOT NULL,
+            status VARCHAR NOT NULL DEFAULT 'PENDING'
+                CHECK (status IN ('PENDING', 'APPROVED', 'PAID', 'VOID')),
+            approved_by VARCHAR,
+            approved_at TIMESTAMPTZ,
+            paid_at TIMESTAMPTZ,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            CHECK (amount >= 0)
+        )
+        """,
+
+        # ── DOCUMENT ATTACHMENTS ──────────────────────────────────────────────
+        """
+        CREATE TABLE IF NOT EXISTS attachments (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            entity_type VARCHAR NOT NULL,
+            entity_id UUID NOT NULL,
+            file_name VARCHAR NOT NULL,
+            file_path VARCHAR NOT NULL,
+            file_size INTEGER NOT NULL DEFAULT 0,
+            mime_type VARCHAR NOT NULL,
+            uploaded_by VARCHAR NOT NULL,
+            uploaded_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+        "COMMENT ON TABLE attachments IS 'Document evidence attachments for journal entries, reconciliation results, STR reports, and investigations.'",
+
+        # ── INDEXES ───────────────────────────────────────────────────────────
+        "CREATE INDEX IF NOT EXISTS idx_transactions_txn_date ON transactions (txn_date)",
+        "CREATE INDEX IF NOT EXISTS idx_transactions_status ON transactions (transaction_status)",
+        "CREATE INDEX IF NOT EXISTS idx_transactions_risk_status ON transactions (risk_status)",
+        "CREATE INDEX IF NOT EXISTS idx_transactions_classification ON transactions (classification)",
+        "CREATE INDEX IF NOT EXISTS idx_risk_scores_transaction_id ON risk_scores (transaction_id)",
+        "CREATE INDEX IF NOT EXISTS idx_bank_statements_matched_status ON bank_statements (matched_status)",
+        "CREATE INDEX IF NOT EXISTS idx_bank_statements_file_hash ON bank_statements (file_hash)",
+        "CREATE INDEX IF NOT EXISTS idx_invoices_due_date ON invoices (due_date)",
+        "CREATE INDEX IF NOT EXISTS idx_invoices_status ON invoices (status)",
+        "CREATE INDEX IF NOT EXISTS idx_bills_due_date ON bills (due_date)",
+        "CREATE INDEX IF NOT EXISTS idx_bills_status ON bills (status)",
+        "CREATE INDEX IF NOT EXISTS idx_journal_entries_status ON journal_entries (status)",
+        "CREATE INDEX IF NOT EXISTS idx_journal_entries_entry_date ON journal_entries (entry_date)",
+        "CREATE INDEX IF NOT EXISTS idx_audit_trail_entity ON audit_trail (entity_type, entity_id)",
+        "CREATE INDEX IF NOT EXISTS idx_blacklist_value ON blacklist_entries (value)",
+        "CREATE INDEX IF NOT EXISTS idx_fiscal_periods_dates ON fiscal_periods (start_date, end_date)",
+    ]
+
+    for stmt in statements:
+        try:
+            conn.execute(stmt)
+        except duckdb.Error as exc:
+            normalized = " ".join(stmt.strip().split()).upper()
+            if normalized.startswith("COMMENT ON TABLE") and "Cannot alter entry" in str(exc):
+                continue
+            raise
+
+
+def run_migrations(conn: duckdb.DuckDBPyConnection) -> None:
+    create_all_tables(conn)
