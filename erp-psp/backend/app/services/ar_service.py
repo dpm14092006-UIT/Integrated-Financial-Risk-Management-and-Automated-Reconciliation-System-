@@ -107,8 +107,8 @@ def mark_paid(conn: duckdb.DuckDBPyConnection, invoice_id: UUID, payment_ref: st
     invoice = _get_invoice(conn, invoice_id)
     if invoice.status == "PAID":
         return invoice
-    if invoice.status != "DRAFT":
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Only DRAFT invoices can be marked paid")
+    if invoice.status not in ("DRAFT", "SENT", "OVERDUE", "PARTIAL"):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Invoice cannot be marked paid in its current status")
 
     bank_account_code = _bank_account_for_currency(invoice.currency)
     post_journal_entry(
@@ -150,9 +150,8 @@ def get_aging_report(conn: duckdb.DuckDBPyConnection, as_of: date) -> AgingRepor
                 COUNT(*) AS count,
                 COALESCE(SUM(amount), 0) AS total_amount
             FROM invoices
-            -- Fix: exclude VOID invoices from aging; only DRAFT (open) invoices
-            -- represent actual outstanding receivables.
-            WHERE status = 'DRAFT'
+            -- Include all open invoices in aging: DRAFT, SENT, OVERDUE (not PAID or VOID)
+            WHERE status IN ('DRAFT', 'SENT', 'OVERDUE', 'PARTIAL')
             GROUP BY bucket
         )
         SELECT bucket, count, total_amount FROM open_invoices

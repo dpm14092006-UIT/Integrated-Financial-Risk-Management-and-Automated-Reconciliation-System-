@@ -26,6 +26,24 @@ def seed_psp_data(conn: duckdb.DuckDBPyConnection) -> None:
     _seed_blacklist_samples(conn)
     _seed_fx_rates(conn)
 
+    # Analytics data: seed if either transactions OR journal_entries is empty
+    txn_count = conn.execute("SELECT COUNT(*) FROM transactions").fetchone()[0]
+    je_count = conn.execute("SELECT COUNT(*) FROM journal_entries").fetchone()[0]
+    if txn_count == 0 or je_count == 0:
+        # Clean up any partial data from a previous failed seed
+        if txn_count > 0 and je_count == 0:
+            import logging
+            logging.getLogger(__name__).info("Cleaning partial analytics data for re-seed...")
+            for tbl in ["reconciliation_results", "bank_statements", "risk_scores",
+                        "audit_trail", "transactions", "invoices", "bills"]:
+                conn.execute(f"DELETE FROM {tbl}")  # noqa: S608
+        try:
+            from app.db.seed_analytics import seed_analytics  # noqa: PLC0415
+            seed_analytics(conn)
+        except Exception as exc:
+            import logging
+            logging.getLogger(__name__).warning("Analytics seed failed: %s", exc)
+
 
 # ── ACCOUNTS ──────────────────────────────────────────────────────────────────
 

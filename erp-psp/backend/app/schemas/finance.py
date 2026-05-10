@@ -17,7 +17,7 @@ class InvoiceCreate(BaseModel):
 
 class Invoice(InvoiceCreate):
     id: UUID
-    status: Literal["DRAFT", "PAID", "VOID"]
+    status: Literal["DRAFT", "SENT", "PARTIAL", "PAID", "OVERDUE", "VOID"]
     created_at: datetime
     paid_at: datetime | None = None
     payment_ref: str | None = None

@@ -26,10 +26,10 @@ const NAV_EXEC = [
   { href: "/executive/str-reports", label: "STR reports", icon: FileWarning },
 ];
 const NAV_FIN = [
-  { href: "/executive/finance/reconciliation", label: "Reconciliation", icon: GitMerge, badge: 7 },
-  { href: "/executive/finance/ar", label: "AR / Invoices", icon: Receipt },
-  { href: "/executive/finance/ap", label: "AP / Bills", icon: CreditCard },
-  { href: "/executive/finance/master-data", label: "Master data", icon: Database },
+  { href: "/finance/reconciliation", label: "Reconciliation", icon: GitMerge, badge: 7 },
+  { href: "/finance/ar", label: "AR / Invoices", icon: Receipt },
+  { href: "/finance/ap", label: "AP / Bills", icon: CreditCard },
+  { href: "/finance/master-data", label: "Master data", icon: Database },
 ];
 
 export function CfoShell({ children }: { children: React.ReactNode }) {

@@ -27,7 +27,7 @@ def get_db(request: Request) -> Iterator[duckdb.DuckDBPyConnection]:
         conn.close()
 
 
-def get_redis(request: Request) -> redis.Redis:
+def get_redis(request: Request) -> redis.Redis | None:
     return request.app.state.redis
 
 
