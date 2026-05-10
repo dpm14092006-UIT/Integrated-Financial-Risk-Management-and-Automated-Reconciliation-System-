@@ -1,0 +1,14 @@
+service: "src/service:SentinelRiskEngine"
+include:
+  - "src/"
+  - "artifacts/"
+  - "config/"
+python:
+  packages:
+    - torch
+    - pytorch-tabnet
+    - lightgbm
+    - pyod
+    - polars
+    - pydantic
+    - httpx

@@ -1,0 +1,9 @@
+service: "bento_service:BentoService"
+labels:
+  owner: "erp_fin_risk_system"
+include:
+  - "app/**"
+python:
+  packages:
+    - "fastapi"
+    - "duckdb"
