@@ -2,6 +2,8 @@
 
 import { usePathname, useRouter } from "next/navigation";
 import Link from "next/link";
+import { useQuery } from "@tanstack/react-query";
+import { reconciliationService } from "../../lib/services";
 import { useAuthStore } from "../../store/auth";
 
 const NAV = [
@@ -132,27 +134,38 @@ function TopBar({ crumb }: { crumb?: string[] }) {
 }
 
 function Sidebar({ active }: { active: string }) {
+  const user = useAuthStore((s) => s.user);
+  const { data: reconItems = [] } = useQuery({
+    queryKey: ["reconciliation", "ALL"],
+    queryFn: () => reconciliationService.listResults({}),
+    enabled: Boolean(user),
+  });
+  const worklistCount = reconItems.filter((item) => item.match_type === "UNMATCHED" || item.match_type === "PARTIAL").length;
+
   return (
     <div className="sb">
       {NAV.map((g) => (
         <div className="sb-grp" key={g.grp}>
           <div className="sb-lbl">{g.grp}</div>
           <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-            {g.items.map((it) => (
-              <Link
-                key={it.k}
-                href={it.href}
-                className={"sb-item" + (active === it.k ? " on" : "")}
-              >
-                <span className="sb-ico">{it.ic}</span>
-                <span>{it.label}</span>
-                {it.bdg && (
-                  <span className={"sb-bdg" + (it.bd === "warn" ? " warn" : it.bd === "ok" ? " ok" : "")}>
-                    {it.bdg}
-                  </span>
-                )}
-              </Link>
-            ))}
+            {g.items.map((it) => {
+              const badge = it.k === "worklist" ? (worklistCount > 0 ? String(worklistCount) : undefined) : it.bdg;
+              return (
+                <Link
+                  key={it.k}
+                  href={it.href}
+                  className={"sb-item" + (active === it.k ? " on" : "")}
+                >
+                  <span className="sb-ico">{it.ic}</span>
+                  <span>{it.label}</span>
+                  {badge && (
+                    <span className={"sb-bdg" + (it.bd === "warn" ? " warn" : it.bd === "ok" ? " ok" : "")}>
+                      {badge}
+                    </span>
+                  )}
+                </Link>
+              );
+            })}
           </div>
         </div>
       ))}

@@ -3,6 +3,8 @@
 import axios, { AxiosError, type AxiosInstance, type AxiosRequestConfig } from "axios";
 import { toast } from "sonner";
 
+let redirectingToAuth = false;
+
 export class ApiError extends Error {
   status: number;
   detail: unknown;
@@ -26,7 +28,13 @@ export class ApiClient {
         const status = err.response?.status ?? 0;
         const detail = err.response?.data?.detail ?? err.message;
 
-        if (status === 403) {
+        if (status === 401) {
+          toast.error("Phiên đăng nhập đã hết hạn");
+          if (typeof window !== "undefined" && !redirectingToAuth && window.location.pathname !== "/auth") {
+            redirectingToAuth = true;
+            window.location.assign("/auth");
+          }
+        } else if (status === 403) {
           toast.error("Không có quyền truy cập");
         } else if (status >= 500) {
           toast.error("Lỗi máy chủ, vui lòng thử lại");

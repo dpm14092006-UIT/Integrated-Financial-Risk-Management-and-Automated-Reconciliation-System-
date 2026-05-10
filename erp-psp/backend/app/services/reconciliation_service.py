@@ -479,9 +479,16 @@ def list_results(
         f"""
         SELECT rr.id, rr.transaction_id, rr.statement_id, rr.match_type,
                rr.difference_amount, rr.difference_reason, rr.resolved_by,
-               rr.assigned_to, rr.resolved_at, rr.created_at
+               rr.assigned_to, rr.resolved_at, rr.created_at,
+               t.txn_ref,
+               CAST(COALESCE(CAST(t.txn_date AS DATE), CAST(bs.txn_date AS DATE)) AS DATE) AS display_date,
+               COALESCE(t.amount, bs.amount) AS display_amount,
+               COALESCE(t.currency, bs.currency) AS display_currency,
+               COALESCE(t.counterparty_bank, bs.bank_code) AS display_bank,
+               bs.description AS display_description
         FROM reconciliation_results rr
         JOIN bank_statements bs ON rr.statement_id = bs.id
+        LEFT JOIN transactions t ON rr.transaction_id = t.id
         {where}
         ORDER BY rr.created_at DESC
         """,
@@ -703,11 +710,22 @@ def _get_result(conn: duckdb.DuckDBPyConnection, result_id: UUID) -> Reconciliat
 
 
 def _row_to_result(row) -> ReconciliationResult:
+    extra = {}
+    if len(row) > 10:
+        extra = {
+            "txn_ref": row[10],
+            "date": row[11],
+            "amount": _as_decimal(row[12]) if row[12] is not None else None,
+            "currency": row[13],
+            "bank": row[14],
+            "description": row[15],
+        }
     return ReconciliationResult(
         id=row[0], transaction_id=row[1], statement_id=row[2],
         match_type=row[3], difference_amount=_as_decimal(row[4]),
         difference_reason=row[5], resolved_by=row[6],
         assigned_to=row[7], resolved_at=row[8], created_at=row[9],
+        **extra,
     )
 
 

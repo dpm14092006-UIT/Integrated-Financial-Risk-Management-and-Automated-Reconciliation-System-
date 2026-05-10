@@ -393,6 +393,12 @@
 .tb-tbl .num { font-variant-numeric: tabular-nums; text-align: right; }
 .tb-tbl .ref { color: var(--t0); font-weight: 500; font-variant-numeric: tabular-nums; }
 .tb-tbl .muted { color: var(--t3); }
+.tb-compact { table-layout: fixed; min-width: 560px; }
+.tb-compact thead th,
+.tb-compact tbody td { padding-left: 10px; padding-right: 10px; overflow: hidden; text-overflow: ellipsis; }
+.tb-compact .chip { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tb-compact .act { text-align: right; }
+.tb-compact .act .bt { min-width: 58px; justify-content: center; }
 .chk { width: 13px; height: 13px; border: 1px solid var(--border2); border-radius: 2px; cursor: pointer; accent-color: #0b1220; vertical-align: middle; }
 
 /* kpi */

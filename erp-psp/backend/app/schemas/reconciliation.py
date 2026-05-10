@@ -37,6 +37,12 @@ class ReconciliationResult(BaseModel):
     assigned_to: str | None = None
     resolved_at: datetime | None = None
     created_at: datetime
+    txn_ref: str | None = None
+    date: date | None = None
+    amount: Decimal | None = None
+    currency: str | None = None
+    bank: str | None = None
+    description: str | None = None
 
 
 class ReconciliationRunRequest(BaseModel):
