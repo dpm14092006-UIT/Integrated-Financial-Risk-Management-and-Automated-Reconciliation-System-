@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import {
   useImportStatement,
   useReconciliationItems,
+  useResolveItem,
   type ReconciliationItem,
 } from "../../../hooks/useReconciliation";
 import { reconciliationService } from "../../../lib/services";
@@ -27,8 +28,10 @@ export default function WorklistPage() {
   const [search, setSearch] = useState("");
   const [bankFilter, setBankFilter] = useState("Tất cả · 3");
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [matchingId, setMatchingId] = useState<string | null>(null);
 
   const { data: items = [], isLoading, isError } = useReconciliationItems(activeTab === "REJECTED" ? "UNMATCHED" : activeTab);
+  const resolveItem = useResolveItem();
   const { data: allCounts } = useQuery({
     queryKey: ["reconciliation", "ALL"],
     queryFn: () => reconciliationService.listResults({}),
@@ -62,10 +65,73 @@ export default function WorklistPage() {
   };
 
   const selectedCount = selectedIds.size;
+  const selectedItems = useMemo(
+    () => filtered.filter((item) => selectedIds.has(item.id)),
+    [filtered, selectedIds]
+  );
+
+  function itemAmount(item: ReconciliationItem) {
+    const amount = Number(item.amount ?? 0);
+    return Number.isFinite(amount) ? amount : 0;
+  }
 
   function formatAmt(item: ReconciliationItem) {
     if (item.amount == null) return "—";
-    return item.currency === "USD" ? formatUSD(item.amount) : formatVND(item.amount);
+    const amount = itemAmount(item);
+    return item.currency === "USD" ? formatUSD(amount) : formatVND(amount);
+  }
+
+  const resolveActionFor = (item: ReconciliationItem) => (
+    item.match_type === "PARTIAL" ? "accept" : "manual"
+  );
+
+  async function matchItem(item: ReconciliationItem) {
+    if (item.match_type !== "PARTIAL" && item.match_type !== "UNMATCHED") return;
+    setMatchingId(item.id);
+    try {
+      await resolveItem.mutateAsync({
+        id: item.id,
+        action: resolveActionFor(item),
+        status: activeTab === "REJECTED" ? "UNMATCHED" : activeTab,
+      });
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        next.delete(item.id);
+        return next;
+      });
+    } catch (error) {
+      console.error(error);
+      window.alert("Không thể khớp mục này. Vui lòng thử lại hoặc mở khớp thủ công.");
+    } finally {
+      setMatchingId(null);
+    }
+  }
+
+  async function matchSelected() {
+    const candidates = selectedItems.filter((item) => item.match_type === "PARTIAL" || item.match_type === "UNMATCHED");
+    for (const item of candidates) {
+      await matchItem(item);
+    }
+  }
+
+  async function sendSelectedToManual() {
+    const candidates = selectedItems.filter((item) => item.match_type === "PARTIAL" || item.match_type === "UNMATCHED");
+    try {
+      for (const item of candidates) {
+        setMatchingId(item.id);
+        await resolveItem.mutateAsync({
+          id: item.id,
+          action: "manual",
+          status: activeTab === "REJECTED" ? "UNMATCHED" : activeTab,
+        });
+      }
+      setSelectedIds(new Set());
+    } catch (error) {
+      console.error(error);
+      window.alert("Không thể chuyển các mục đã chọn sang khớp thủ công. Vui lòng thử lại.");
+    } finally {
+      setMatchingId(null);
+    }
   }
 
   return (
@@ -138,8 +204,12 @@ export default function WorklistPage() {
           {selectedCount > 0 && (
             <div className="r aic gap-2" style={{ padding: "8px 12px", borderTop: "1px solid var(--border)", background: "var(--bg2)" }}>
               <span style={{ fontSize: 10, color: "var(--t1)", fontWeight: 500 }}>HÀNG LOẠT ({selectedCount}):</span>
-              <button className="bt sm green">✓ Khớp với gợi ý AI</button>
-              <button className="bt sm">⇄ Khớp thủ công</button>
+              <button className="bt sm green" onClick={matchSelected} disabled={resolveItem.isPending}>
+                ✓ {resolveItem.isPending ? "Đang khớp..." : "Khớp với gợi ý AI"}
+              </button>
+              <button className="bt sm" onClick={sendSelectedToManual} disabled={resolveItem.isPending}>
+                ⇄ Khớp thủ công
+              </button>
               <button className="bt sm amber">≈ Đánh dấu cần chứng từ</button>
               <button className="bt sm red ghost">Reject + ghi note</button>
               <span style={{ marginLeft: "auto", fontSize: 9.5, color: "var(--t2)" }}>
@@ -201,6 +271,8 @@ export default function WorklistPage() {
                 const sel = selectedIds.has(item.id);
                 const isPartial = item.match_type === "PARTIAL";
                 const isUnmatched = item.match_type === "UNMATCHED";
+                const canMatch = isPartial || isUnmatched;
+                const isMatching = matchingId === item.id;
                 return (
                   <tr key={item.id} className={sel ? "sel" : ""}>
                     <td>
@@ -248,7 +320,16 @@ export default function WorklistPage() {
                         >
                           Mở
                         </button>
-                        <button className="bt xs green">Khớp</button>
+                        {canMatch && (
+                          <button
+                            className="bt xs green"
+                            onClick={() => matchItem(item)}
+                            disabled={resolveItem.isPending}
+                            title={isUnmatched ? "Chuyển mục này sang hàng đợi khớp thủ công" : "Chấp nhận partial match"}
+                          >
+                            {isMatching ? "Đang..." : "Khớp"}
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -263,7 +344,7 @@ export default function WorklistPage() {
             <span style={{ marginLeft: "auto" }}>
               Tổng giá trị unmatched:{" "}
               <b style={{ color: "var(--t0)", fontVariantNumeric: "tabular-nums" }}>
-                {formatVND(filtered.filter((f) => f.match_type === "UNMATCHED").reduce((s, f) => s + (f.amount ?? 0), 0))}
+                {formatVND(filtered.filter((f) => f.match_type === "UNMATCHED").reduce((s, f) => s + itemAmount(f), 0))}
               </b>
             </span>
           </div>

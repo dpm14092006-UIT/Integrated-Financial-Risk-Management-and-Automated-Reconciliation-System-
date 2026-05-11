@@ -24,6 +24,14 @@ async def event_stream(
     request: Request,
     token_payload: dict = Depends(require_role(Role.CFO, Role.FINANCE, Role.ADMIN, Role.VIEWER)),
 ):
+    if getattr(request.app.state, "redis", None) is None:
+        async def heartbeat_only():
+            while not await request.is_disconnected():
+                yield {"event": "ping", "data": '{"type":"ping"}'}
+                await asyncio.sleep(15)
+
+        return EventSourceResponse(heartbeat_only())
+
     settings = get_settings()
     role = Role(token_payload["role"])
     channels = ROLE_CHANNELS[role]
