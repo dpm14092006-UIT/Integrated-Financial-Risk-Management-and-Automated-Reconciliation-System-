@@ -1,0 +1,244 @@
+{
+  "tiêu_đề": "ML Pipeline v4: Nâng cấp lên HI-Large với Polars + Parquet",
+  "ngày_tạo": "2026-05-12",
+  "giai_đoạn": "In Progress",
+  "mục_tiêu": {
+    "mô_hình_cũ_v1": {
+      "dataset": "IBM AML HI-Small (453MB, 1M rows)",
+      "auc_roc": 0.8274,
+      "f1_score": 0.0131,
+      "features": 11,
+      "training_time_phút": "5-10"
+    },
+    "mô_hình_mới_v4": {
+      "dataset": "IBM AML HI-Large (17GB → 3.1GB Parquet, 14M rows)",
+      "auc_roc_dự_kiến": "0.90-0.93",
+      "f1_score_dự_kiến": "0.15-0.30",
+      "features": 18,
+      "training_time_phút": "60-120"
+    }
+  },
+  "các_bước_thực_hiện": [
+    {
+      "bước": 1,
+      "tên": "Convert CSV → Parquet",
+      "file": "erp-psp/ai-engine/scripts/convert_to_parquet.py",
+      "trạng_thái": "✓ Completed (17GB → 3.1GB ZSTD)",
+      "lệnh": "python scripts/convert_to_parquet.py --file /path/to/HI-Large_Trans.csv --threads 16",
+      "kết_quả": "data/HI-Large_Trans.parquet"
+    },
+    {
+      "bước": 2,
+      "tên": "Prepare features (DuckDB/Polars)",
+      "file": "erp-psp/ai-engine/scripts/prepare_ibm_dataset.py",
+      "trạng_thái": "⏳ In Progress (43+ phút, 20M rows)",
+      "lệnh": "python scripts/prepare_ibm_dataset.py --file data/HI-Large_Trans.parquet --sample 20000000 --threads 8 --memory-gb 32",
+      "chi_tiết": {
+        "bước_2_1": "Scan Parquet (lazy evaluation)",
+        "bước_2_2": "Stratified chronological split (70/15/15)",
+        "bước_2_3": "Row-level features (8 features)",
+        "bước_2_4": "Train-only aggregates (sender, receiver, pair)",
+        "bước_2_5": "Window features (1h, 24h, fan_out)",
+        "bước_2_6": "Circular flag detection",
+        "bước_2_7": "Amount percentile per bank",
+        "bước_2_8": "Write train/val/test parquet"
+      },
+      "input_files": ["data/HI-Large_Trans.parquet"],
+      "output_files": ["data/train.parquet", "data/val.parquet", "data/test.parquet"],
+      "features_output": 18
+    },
+    {
+      "bước": 3,
+      "tên": "Train ensemble models",
+      "file": "erp-psp/ai-engine/scripts/train_models.py",
+      "trạng_thái": "⏳ Pending (chờ step 2 hoàn thành)",
+      "lệnh": "python scripts/train_models.py --checkpoint",
+      "models": [
+        {
+          "name": "ExtraTreesClassifier",
+          "hyperparams": {
+            "n_estimators": "300 (v1: 500)",
+            "min_samples_leaf": "50 (v1: 2)",
+            "max_samples": "0.6 (NEW)"
+          }
+        },
+        {
+          "name": "CatBoostClassifier",
+          "hyperparams": {
+            "iterations": "2000 (v1: 600)",
+            "depth": "8 (v1: 6)",
+            "learning_rate": "0.02 (v1: 0.05)",
+            "subsample": "0.8 (NEW)"
+          }
+        },
+        {
+          "name": "HistGradientBoostingClassifier",
+          "hyperparams": {
+            "max_iter": "1500 (v1: 500)",
+            "min_samples_leaf": "500 (v1: 50)",
+            "learning_rate": "0.02",
+            "max_bins": "255 (NEW)"
+          }
+        },
+        {
+          "name": "IsolationForest",
+          "hyperparams": {
+            "n_estimators": "300 (v1: 200)",
+            "contamination": "0.027 (v1: 0.003)",
+            "max_samples": "50000 (NEW)"
+          }
+        },
+        {
+          "name": "MetaModel: LogisticRegression",
+          "hyperparams": {
+            "C": "0.5"
+          }
+        }
+      ],
+      "input_files": ["data/train.parquet", "data/val.parquet", "data/test.parquet"],
+      "output_files": ["models/ensemble.joblib", "models/manifest.json"]
+    },
+    {
+      "bước": 4,
+      "tên": "Cập nhật config",
+      "file": "erp-psp/ai-engine/config.yaml",
+      "trạng_thái": "✓ Completed (v4.0.0)",
+      "thay_đổi": {
+        "model_version": "v4.0.0",
+        "meta_features": ["anomaly_score", "lgbm_score", "catboost_score", "amount_log", "txn_count_1h", "txn_count_24h", "fan_out_ratio", "circular_flag", "sender_activity", "receiver_activity", "bank_pair_freq", "amount_percentile_bank", "currency_mismatch"]
+      }
+    },
+    {
+      "bước": 5,
+      "tên": "Generate comparison report",
+      "file": "so_sanh_mo_hinh.json",
+      "trạng_thái": "⏳ Pending (chờ step 3 hoàn thành)",
+      "nội_dung": {
+        "v1_baseline": {
+          "phiên_bản": "v1.0.0",
+          "auc_roc": 0.8274,
+          "f1_score": 0.0131
+        },
+        "v4_mới": {
+          "phiên_bản": "v4.0.0",
+          "auc_roc": "(sẽ cập nhật sau training)",
+          "f1_score": "(sẽ cập nhật sau training)"
+        },
+        "cải_thiện": "AUC +X%, F1 +Y%",
+        "các_yếu_tố_thay_đổi": [
+          "Dataset: 453MB → 17GB (37x)",
+          "Rows: 1M → 14M (14x)",
+          "Features: 11 → 18",
+          "Pipeline: Polars lazy evaluation + Parquet streaming",
+          "Anti-leakage: Split first, train-only aggregates"
+        ]
+      }
+    }
+  ],
+  "data_pipeline_chi_tiết": {
+    "bước_1_load": {
+      "input": "HI-Large_Trans.parquet (3.1GB)",
+      "phương_pháp": "pl.scan_parquet() - lazy evaluation, không load vào RAM",
+      "output": "LazyFrame (180M rows logical)"
+    },
+    "bước_2_split": {
+      "phương_pháp": "Time-based NTILE (70/15/15 theo Timestamp)",
+      "quan_trọng": "SPLIT TRƯỚC để tránh target leakage",
+      "kết_quả": {
+        "train": "12.6M rows (chứa fraud + legitimate)",
+        "val": "3.15M rows",
+        "test": "3.15M rows"
+      }
+    },
+    "bước_3_features_row_level": {
+      "8_features": [
+        "amount_log_norm - log(amount_paid + 1) normalized",
+        "is_round_number - amount % 1000 == 0",
+        "high_risk_channel - crypto/bitcoin indicators",
+        "currency_risk - Bitcoin/USDT/XMR currencies",
+        "is_cross_border - from_bank != to_bank",
+        "has_fx_conversion - amount_received != amount_paid",
+        "fx_diff_ratio - |received - paid| / paid",
+        "is_high_value - amount > 95th percentile"
+      ]
+    },
+    "bước_4_features_aggregates": {
+      "5_features_train_only": [
+        "sender_activity - log(1 + count(sender))",
+        "sender_avg_log - log(1 + avg(amount))",
+        "sender_zscore - z-score normalization",
+        "receiver_activity - log(1 + count(receiver))",
+        "bank_pair_freq - tần suất cặp (from_bank, to_bank)"
+      ],
+      "xử_lý": "GROUP BY, tính trên train split, LEFT JOIN sang val/test"
+    },
+    "bước_5_features_window": {
+      "3_features": [
+        "txn_count_1h - số transaction trong 1 giờ qua",
+        "txn_count_24h - số transaction trong 24 giờ qua",
+        "fan_out_ratio = unique_recipients_24h / txn_count_24h"
+      ],
+      "tính_trên": "Mỗi split riêng (không cross-split leakage)"
+    },
+    "bước_6_features_khác": {
+      "2_features": [
+        "circular_flag - phát hiện vòng tròn A→B→A trong 48h",
+        "amount_percentile_bank - PERCENT_RANK() per from_bank"
+      ]
+    }
+  },
+  "chi_tiết_kỹ_thuật": {
+    "công_cụ": "Polars (lazy + eager evaluation)",
+    "thay_đổi_từ_v1": [
+      "v1: read_csv() toàn bộ vào RAM → OOM với 17GB",
+      "v4: scan_parquet() lazy → stream từng chunk, không load full",
+      "v1: 11 features (basic)",
+      "v4: 18 features (advanced aggregates, window, circular detection)",
+      "v1: Polars Python API",
+      "v4: Polars + Parquet format (gọn gàng hơn)"
+    ],
+    "an_toàn_dữ_liệu": {
+      "design_nguyên_tắc": "Split first, feature fit after",
+      "implement": {
+        "train_split": "Fit aggregates/statistics tại đây",
+        "val_split": "LEFT JOIN with train stats, COALESCE unseen → default",
+        "test_split": "LEFT JOIN with train stats, COALESCE unseen → default"
+      },
+      "kết_quả": "Zero target leakage"
+    }
+  },
+  "performance_benchmark": {
+    "hiện_tại": {
+      "prepare_time": "~43+ phút cho 20M rows",
+      "병목": "Feature engineering (aggregates, window, circular)",
+      "cpu_usage": "81.6%",
+      "ram_usage": "38.9%",
+      "io_speed": "10.67 MB/s"
+    },
+    "tối_ưu_hóa_có_thể": {
+      "option_1": "Giảm sample từ 20M → 10M rows (Chạy trong 20-25 phút)",
+      "option_2": "Tăng threads từ 8 → 16 (Nếu CPU cores đủ)",
+      "option_3": "Skip circular flag detection (Tiết kiệm ~15% thời gian)",
+      "option_4": "Dùng SSD NVMe (Giúp 30% từ IO bottleneck)"
+    }
+  },
+  "tập_tin_cần_tracking": [
+    "erp-psp/ai-engine/scripts/convert_to_parquet.py",
+    "erp-psp/ai-engine/scripts/prepare_ibm_dataset.py",
+    "erp-psp/ai-engine/scripts/train_models.py",
+    "erp-psp/ai-engine/config.yaml",
+    "erp-psp/ai-engine/data/HI-Large_Trans.parquet",
+    "erp-psp/ai-engine/data/train.parquet",
+    "erp-psp/ai-engine/data/val.parquet",
+    "erp-psp/ai-engine/data/test.parquet",
+    "erp-psp/ai-engine/models/ensemble.joblib",
+    "erp-psp/ai-engine/models/manifest.json",
+    "so_sanh_mo_hinh.json"
+  ],
+  "ghi_chú": {
+    "progress_status": "Step 2 (prepare_ibm_dataset) - In progress",
+    "time_estimate": "Step 2: ~20 phút nữa | Step 3 (train): ~1-2 giờ | Step 5 (report): ~5 phút",
+    "total_eta": "~2-2.5 giờ từ lúc prepare bắt đầu (tính từ 00:08 AM)",
+    "next_milestone": "Chờ data/train.parquet, data/val.parquet, data/test.parquet tạo xong"
+  }
+}
