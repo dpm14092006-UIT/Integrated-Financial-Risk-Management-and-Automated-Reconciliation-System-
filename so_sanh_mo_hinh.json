@@ -1,0 +1,68 @@
+{
+  "tiêu_đề": "So sánh mô hình: v3-baseline vs v4-14M vs v4-20M",
+  "ngày_tạo": "2026-05-12 04:41",
+  "tóm_tắt": {
+    "kết_luận": "v4-20M là tốt nhất, AUC-ROC 0.9909 vượt target 0.90-0.93",
+    "khuyến_nghị": "Deploy v4-20M cho production"
+  },
+  "bảng_so_sánh": {
+    "v3_baseline": {
+      "dataset": "HI-Small (453MB, 1M rows)",
+      "features": 11,
+      "auc_roc": 0.8274,
+      "f1_score": 0.0131,
+      "recall_fraud": "N/A",
+      "training_time": "~7-10 phút"
+    },
+    "v4_14M": {
+      "dataset": "HI-Large Parquet (9.8M train rows)",
+      "features": 18,
+      "auc_roc": 0.9793,
+      "f1_score": 0.5048,
+      "best_threshold": 0.9403,
+      "recall_fraud": 0.59,
+      "precision_fraud": 0.44,
+      "accuracy": 0.98,
+      "training_time": "~130 phút",
+      "sub_models": {
+        "extra_trees": 0.9807,
+        "catboost": 0.9792,
+        "histgb": 0.9861
+      },
+      "leakage_check": "PASS - chronological split, train-only aggregate stats"
+    },
+    "v4_20M": {
+      "dataset": "HI-Large Parquet (14M train rows)",
+      "features": 18,
+      "auc_roc": 0.9909,
+      "f1_score": 0.534,
+      "best_threshold": 0.9546,
+      "recall_fraud": 0.77,
+      "precision_fraud": 0.41,
+      "accuracy": 0.98,
+      "training_time": "~150 phút",
+      "sub_models": {
+        "extra_trees": 0.9875,
+        "catboost": 0.9879,
+        "histgb": 0.9879
+      },
+      "leakage_check": "PASS - chronological split, train-only aggregate stats"
+    }
+  },
+  "cải_thiện_so_với_v3": {
+    "v4_14M": {
+      "auc_roc": "+18.4% (0.8274→0.9793)",
+      "f1_score": "+3753% (0.0131→0.5048)"
+    },
+    "v4_20M": {
+      "auc_roc": "+19.8% (0.8274→0.9909)",
+      "f1_score": "+3976% (0.0131→0.534)"
+    }
+  },
+  "thay_đổi_pipeline": {
+    "format": "CSV → Parquet ZSTD (17GB → 3.1GB)",
+    "features": "11 → 18 (+window, +circular, +receiver, +pair, +percentile)",
+    "anti_leakage": "split-first + train-only aggregates + LEFT JOIN val/test",
+    "sampling": "stratified (all fraud + reservoir sample legit)"
+  }
+}
