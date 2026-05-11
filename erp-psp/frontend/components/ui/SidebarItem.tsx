@@ -34,7 +34,7 @@ export function SidebarItem({ href, label, icon: Icon, theme = "finance", badge 
       )}
     >
       <Icon size={13} />
-      <span className="flex-1 truncate">{label}</span>
+      <span className="flex-1 min-w-0 leading-snug">{label}</span>
       {badge != null && (
         <span
           className={cn(

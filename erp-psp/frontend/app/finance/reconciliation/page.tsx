@@ -151,7 +151,8 @@ export default function WorklistPage() {
 
         {/* main table */}
         <div className="pn">
-          <table className="tb-tbl">
+          <div className="table-scroll">
+            <table className="tb-tbl">
             <thead>
               <tr>
                 <th style={{ width: 32 }}>
@@ -254,7 +255,8 @@ export default function WorklistPage() {
                 );
               })}
             </tbody>
-          </table>
+            </table>
+          </div>
           {/* pagination */}
           <div className="r aic gap-3" style={{ padding: "10px 14px", borderTop: "1px solid var(--border)", fontSize: 10, color: "var(--t2)", background: "var(--bg2)" }}>
             <span>Hiển thị <b style={{ color: "var(--t0)" }}>1–{filtered.length}</b> / {filtered.length}</span>

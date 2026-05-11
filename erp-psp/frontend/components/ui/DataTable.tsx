@@ -67,13 +67,13 @@ export default function DataTable<T>({
   const text = dark ? "text-cfo-text1" : "text-fin-text1";
 
   return (
-    <div className={cn("border rounded overflow-hidden", tableBg, border)}>
+    <div className={cn("border rounded-lg overflow-hidden", tableBg, border)}>
       {(enableSearch || enableColumnVisibility) && (
         <div className={cn("px-3 py-2 border-b flex items-center gap-2", border)}>
           {enableSearch && (
             <input
               className={cn(
-                "w-[220px] rounded-sm px-2.5 py-1 font-mono text-[11px] outline-none border",
+                "w-[220px] max-w-full rounded-md px-2.5 py-1 font-mono text-[11px] outline-none border",
                 dark
                   ? "bg-cfo-bg0 border-cfo-border2 text-cfo-text0 placeholder:text-cfo-text2 focus:border-cfo-blue"
                   : "bg-fin-bg0 border-fin-border text-fin-text0 placeholder:text-fin-text3 focus:border-fin-green-md"
@@ -123,7 +123,7 @@ export default function DataTable<T>({
       )}
 
       <div className="overflow-x-auto">
-        <table className="w-full border-collapse text-[11px]">
+        <table className="w-full min-w-max border-collapse text-[11px]">
           <thead>
             {table.getHeaderGroups().map((headerGroup) => (
               <tr key={headerGroup.id}>
@@ -161,7 +161,7 @@ export default function DataTable<T>({
                 <tr
                   key={row.id}
                   onClick={() => onRowClick?.(row.original)}
-                  className={cn("border-b last:border-b-0 h-[34px]", border, rowHover, onRowClick && "cursor-pointer")}
+                  className={cn("border-b last:border-b-0 min-h-[34px]", border, rowHover, onRowClick && "cursor-pointer")}
                 >
                   {row.getVisibleCells().map((cell) => (
                     <td key={cell.id} className={cn("tbl-cell", text)}>
