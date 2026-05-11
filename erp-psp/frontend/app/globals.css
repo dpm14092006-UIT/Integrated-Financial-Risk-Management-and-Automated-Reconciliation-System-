@@ -103,6 +103,9 @@ button:disabled{cursor:not-allowed;opacity:.65}
 .erp-body{flex:1;overflow:auto;padding:18px;display:grid;gap:14px}
 .erp-body.gl{grid-template-columns:minmax(0,1fr) 320px}
 .erp-body.two{grid-template-columns:minmax(0,1.5fr) minmax(280px,1fr)}
+.worklist-body{flex:1;min-height:0;overflow:auto;padding:14px 14px 96px;display:flex;flex-direction:column;gap:12px;scroll-padding-bottom:96px}
+.worklist-body>.pn{flex:0 0 auto}
+.worklist-body .table-scroll{max-height:none}
 
 /* page header */
 .ph{padding:18px 26px 16px;background:var(--bg1);border-bottom:1px solid var(--border);display:flex;align-items:flex-end;gap:14px;flex-shrink:0}
@@ -279,4 +282,5 @@ button:disabled{cursor:not-allowed;opacity:.65}
   .kpi-v{font-size:29px}
   .erp-body.gl,.erp-body.two{grid-template-columns:1fr}
   .erp-body{padding:14px}
+  .worklist-body{padding:12px 12px 120px}
 }

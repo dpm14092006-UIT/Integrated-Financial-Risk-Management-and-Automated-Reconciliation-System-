@@ -69,10 +69,16 @@ export default function WorklistPage() {
     () => filtered.filter((item) => selectedIds.has(item.id)),
     [filtered, selectedIds]
   );
+  const unmatchedTotal = useMemo(
+    () =>
+      filtered
+        .filter((item) => item.match_type === "UNMATCHED")
+        .reduce((sum, item) => sum + itemAmount(item), 0),
+    [filtered]
+  );
 
   function itemAmount(item: ReconciliationItem) {
-    const amount = Number(item.amount ?? 0);
-    return Number.isFinite(amount) ? amount : 0;
+    return safeAmount(item.amount);
   }
 
   function formatAmt(item: ReconciliationItem) {
@@ -173,7 +179,7 @@ export default function WorklistPage() {
       </div>
 
       {/* body */}
-      <div style={{ flex: 1, overflow: "auto", padding: 14, display: "flex", flexDirection: "column", gap: 12 }}>
+      <div className="worklist-body">
 
         {/* filter bar */}
         <div className="pn" style={{ flexShrink: 0 }}>
@@ -344,7 +350,7 @@ export default function WorklistPage() {
             <span style={{ marginLeft: "auto" }}>
               Tổng giá trị unmatched:{" "}
               <b style={{ color: "var(--t0)", fontVariantNumeric: "tabular-nums" }}>
-                {formatVND(filtered.filter((f) => f.match_type === "UNMATCHED").reduce((s, f) => s + itemAmount(f), 0))}
+                {formatVND(unmatchedTotal)}
               </b>
             </span>
           </div>
@@ -406,6 +412,11 @@ function SugCard({ txnRef, suggest, why, conf }: { txnRef: string; suggest: stri
       <div style={{ fontSize: 10, color: "var(--t2)", lineHeight: 1.5 }}>{why}</div>
     </div>
   );
+}
+
+function safeAmount(value: ReconciliationItem["amount"]) {
+  const amount = Number(value ?? 0);
+  return Number.isFinite(amount) ? amount : 0;
 }
 
 function RunEngineButton() {
