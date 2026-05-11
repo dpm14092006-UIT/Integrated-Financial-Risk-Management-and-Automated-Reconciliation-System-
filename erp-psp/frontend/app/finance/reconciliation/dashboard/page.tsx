@@ -50,7 +50,7 @@ export default function ReconDashboardPage() {
         <div className="p4 c gap-3">
 
           {/* KPI row */}
-          <div className="kpi-grid" style={{ gridTemplateColumns: "repeat(5,1fr)" }}>
+          <div className="kpi-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(155px,1fr))" }}>
             <Kpi tone="green" label="Match rate" value={`${counts.rate}%`}
               sub={<><span className="kpi-up">▲ 1.2pp</span> vs tuần trước</>} />
             <Kpi label="Đã khớp" value={String(counts.m)}
@@ -63,7 +63,7 @@ export default function ReconDashboardPage() {
           </div>
 
           {/* main split */}
-          <div style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr", gap: 12 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(320px,1fr))", gap: 12 }}>
             {/* bar chart */}
             <div className="pn">
               <div className="pn-h">
@@ -103,64 +103,75 @@ export default function ReconDashboardPage() {
           </div>
 
           {/* lower split */}
-          <div style={{ display: "grid", gridTemplateColumns: "1.2fr 1fr 1fr", gap: 12 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(280px,1fr))", gap: 12 }}>
             {/* attention queue */}
             <div className="pn">
-              <div className="pn-h">
+              <div className="pn-h" style={{ flexWrap: "wrap", rowGap: 6 }}>
                 <div className="pn-t">Cần xử lý ngay</div>
-                <span className="pn-st">{counts.u} unmatched + {counts.p} partial · sắp xếp theo giá trị</span>
+                <span className="pn-st" style={{ flex: "1 1 160px", minWidth: 0 }}>
+                  {counts.u} unmatched + {counts.p} partial · sắp xếp theo giá trị
+                </span>
                 <div className="pn-act">
-                  <button className="bt xs" onClick={() => router.push("/finance/reconciliation")}>Mở worklist →</button>
+                  <button className="bt xs" style={{ minWidth: 92 }} onClick={() => router.push("/finance/reconciliation")}>Mở worklist →</button>
                 </div>
               </div>
-              <table className="tb-tbl">
-                <thead>
-                  <tr>
-                    <th>Ref</th>
-                    <th>Bank</th>
-                    <th className="num">Số tiền</th>
-                    <th>Trạng thái</th>
-                    <th>Thao tác</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr>
-                    <td className="ref">FT24015001</td>
-                    <td>VCB</td>
-                    <td className="num">₫50.000.000</td>
-                    <td><span className="chip u dot">UNMATCHED</span></td>
-                    <td><button className="bt xs">Khớp →</button></td>
-                  </tr>
-                  <tr>
-                    <td className="ref">USD-0049</td>
-                    <td>CTB</td>
-                    <td className="num">$22.000,00</td>
-                    <td><span className="chip u dot">UNMATCHED</span></td>
-                    <td><button className="bt xs">Khớp →</button></td>
-                  </tr>
-                  <tr>
-                    <td className="ref">FT24015002</td>
-                    <td>VCB</td>
-                    <td className="num">₫12.500.000</td>
-                    <td><span className="chip p dot">PARTIAL · -₫62.500</span></td>
-                    <td><button className="bt xs green">Auto-post</button></td>
-                  </tr>
-                  <tr>
-                    <td className="ref">USD-8821</td>
-                    <td>CTB</td>
-                    <td className="num">$4.200,00</td>
-                    <td><span className="chip p dot">PARTIAL · -$12,60</span></td>
-                    <td><button className="bt xs green">Auto-post</button></td>
-                  </tr>
-                  <tr>
-                    <td className="ref">FT24015005</td>
-                    <td>VCB</td>
-                    <td className="num">₫8.900.000</td>
-                    <td><span className="chip u dot">UNMATCHED</span></td>
-                    <td><button className="bt xs">Khớp →</button></td>
-                  </tr>
-                </tbody>
-              </table>
+              <div style={{ overflowX: "auto" }}>
+                <table className="tb-tbl tb-compact">
+                  <colgroup>
+                    <col style={{ width: "24%" }} />
+                    <col style={{ width: 48 }} />
+                    <col style={{ width: "25%" }} />
+                    <col style={{ width: "32%" }} />
+                    <col style={{ width: 86 }} />
+                  </colgroup>
+                  <thead>
+                    <tr>
+                      <th>Ref</th>
+                      <th>Bank</th>
+                      <th className="num">Số tiền</th>
+                      <th>Trạng thái</th>
+                      <th className="act">Thao tác</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td className="ref">FT24015001</td>
+                      <td>VCB</td>
+                      <td className="num">₫50.000.000</td>
+                      <td><span className="chip u dot">UNMATCHED</span></td>
+                      <td className="act"><button className="bt xs">Khớp →</button></td>
+                    </tr>
+                    <tr>
+                      <td className="ref">USD-0049</td>
+                      <td>CTB</td>
+                      <td className="num">$22.000,00</td>
+                      <td><span className="chip u dot">UNMATCHED</span></td>
+                      <td className="act"><button className="bt xs">Khớp →</button></td>
+                    </tr>
+                    <tr>
+                      <td className="ref">FT24015002</td>
+                      <td>VCB</td>
+                      <td className="num">₫12.500.000</td>
+                      <td><span className="chip p dot">PARTIAL · -₫62.500</span></td>
+                      <td className="act"><button className="bt xs green">Auto</button></td>
+                    </tr>
+                    <tr>
+                      <td className="ref">USD-8821</td>
+                      <td>CTB</td>
+                      <td className="num">$4.200,00</td>
+                      <td><span className="chip p dot">PARTIAL · -$12,60</span></td>
+                      <td className="act"><button className="bt xs green">Auto</button></td>
+                    </tr>
+                    <tr>
+                      <td className="ref">FT24015005</td>
+                      <td>VCB</td>
+                      <td className="num">₫8.900.000</td>
+                      <td><span className="chip u dot">UNMATCHED</span></td>
+                      <td className="act"><button className="bt xs">Khớp →</button></td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
             </div>
 
             {/* exception breakdown */}
@@ -277,7 +288,7 @@ function BarChart7d() {
           />
           <text
             x={pad.l - 6} y={pad.t + (1 - y / max) * (H - pad.t - pad.b) + 3}
-            fontSize="9" fill="#9ca3af" textAnchor="end" fontFamily="IBM Plex Mono"
+            fontSize="9" fill="#9aa094" textAnchor="end" fontFamily="JetBrains Mono"
           >
             {y}
           </text>
@@ -294,8 +305,8 @@ function BarChart7d() {
             <rect x={x} y={yBase - hM - hP - hU} width={bw} height={hU} fill="#c03030" />
             <rect x={x} y={yBase - hM - hP} width={bw} height={hP} fill="#8a5200" />
             <rect x={x} y={yBase - hM} width={bw} height={hM} fill="#1a7a50" />
-            <text x={x + bw / 2} y={H - 8} fontSize="9.5" fill="#6b7280" textAnchor="middle" fontFamily="IBM Plex Mono">{d.d}</text>
-            <text x={x + bw / 2} y={yBase - hM - hP - hU - 4} fontSize="9" fill="#374151" textAnchor="middle" fontFamily="IBM Plex Mono" fontWeight="500">{total}</text>
+            <text x={x + bw / 2} y={H - 8} fontSize="9.5" fill="#6a736e" textAnchor="middle" fontFamily="JetBrains Mono">{d.d}</text>
+            <text x={x + bw / 2} y={yBase - hM - hP - hU - 4} fontSize="9" fill="#3a4540" textAnchor="middle" fontFamily="JetBrains Mono" fontWeight="500">{total}</text>
           </g>
         );
       })}

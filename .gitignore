@@ -59,6 +59,6 @@ pnpm-debug.log*
 **/*.duckdb
 **/*.duckdb.wal
 **/data/statements/*.parquet
+**/ai-engine/models/checkpoints/
 **/demo_output/
 **/artifacts/
-

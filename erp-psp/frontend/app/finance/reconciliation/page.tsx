@@ -28,7 +28,7 @@ export default function WorklistPage() {
   const [bankFilter, setBankFilter] = useState("Tất cả · 3");
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
-  const { data: items = [], isLoading } = useReconciliationItems(activeTab === "REJECTED" ? "UNMATCHED" : activeTab);
+  const { data: items = [], isLoading, isError } = useReconciliationItems(activeTab === "REJECTED" ? "UNMATCHED" : activeTab);
   const { data: allCounts } = useQuery({
     queryKey: ["reconciliation", "ALL"],
     queryFn: () => reconciliationService.listResults({}),
@@ -36,13 +36,14 @@ export default function WorklistPage() {
 
   const counts = useMemo(() => {
     const buckets: Record<Tab, number> = { MATCHED: 0, PARTIAL: 0, UNMATCHED: 0, REJECTED: 0 };
-    for (const it of allCounts ?? []) {
+    const source = allCounts?.length ? allCounts : items;
+    for (const it of source) {
       if (it.match_type === "MATCHED") buckets.MATCHED++;
       else if (it.match_type === "PARTIAL") buckets.PARTIAL++;
       else if (it.match_type === "UNMATCHED") buckets.UNMATCHED++;
     }
     return buckets;
-  }, [allCounts]);
+  }, [allCounts, items]);
 
   const filtered = useMemo(() => {
     const q = search.toLowerCase();
@@ -150,7 +151,8 @@ export default function WorklistPage() {
 
         {/* main table */}
         <div className="pn">
-          <table className="tb-tbl">
+          <div className="table-scroll">
+            <table className="tb-tbl">
             <thead>
               <tr>
                 <th style={{ width: 32 }}>
@@ -181,7 +183,14 @@ export default function WorklistPage() {
                   <td colSpan={11} style={{ padding: 32, textAlign: "center", color: "var(--t3)" }}>Đang tải...</td>
                 </tr>
               )}
-              {!isLoading && filtered.length === 0 && (
+              {!isLoading && isError && (
+                <tr>
+                  <td colSpan={11} style={{ padding: 32, textAlign: "center", color: "var(--red-d)" }}>
+                    Không tải được Worklist. Phiên đăng nhập có thể đã hết hạn, vui lòng đăng nhập lại.
+                  </td>
+                </tr>
+              )}
+              {!isLoading && !isError && filtered.length === 0 && (
                 <tr>
                   <td colSpan={11} style={{ padding: 32, textAlign: "center", color: "var(--t3)" }}>
                     Không có mục nào trong tab này
@@ -246,7 +255,8 @@ export default function WorklistPage() {
                 );
               })}
             </tbody>
-          </table>
+            </table>
+          </div>
           {/* pagination */}
           <div className="r aic gap-3" style={{ padding: "10px 14px", borderTop: "1px solid var(--border)", fontSize: 10, color: "var(--t2)", background: "var(--bg2)" }}>
             <span>Hiển thị <b style={{ color: "var(--t0)" }}>1–{filtered.length}</b> / {filtered.length}</span>

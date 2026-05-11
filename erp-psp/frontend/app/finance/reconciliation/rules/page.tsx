@@ -54,15 +54,17 @@ export default function RulesPage() {
         </div>
       </div>
 
-      <div style={{ flex: 1, overflow: "auto", padding: 14, display: "grid", gridTemplateColumns: "1fr 1.2fr", gap: 12 }}>
+      <div style={{ flex: 1, overflow: "hidden", padding: 14, display: "grid", gridTemplateColumns: "minmax(0, 1.5fr) minmax(0, 1fr)", gap: 12, minHeight: 0 }}>
 
         {/* LEFT — rules list */}
-        <div className="pn">
+        <div className="pn" style={{ minWidth: 0 }}>
           <div className="pn-h">
             <div className="pn-t">Danh sách luật · thứ tự ưu tiên</div>
             <span className="pn-st">{RULES.length} luật · {RULES.filter((r) => r.active).length} active</span>
           </div>
-          <table className="tb-tbl">
+          <div className="pn-b">
+            <div className="w-full overflow-x-auto">
+              <table className="tb-tbl min-w-full">
             <thead>
               <tr>
                 <th>ID</th>
@@ -70,7 +72,7 @@ export default function RulesPage() {
                 <th className="num">Hits</th>
                 <th className="num">Tỷ lệ</th>
                 <th className="num">Hiệu suất</th>
-                <th>Status</th>
+                <th style={{ whiteSpace: "nowrap", minWidth: 100 }}>Status</th>
                 <th>Thao tác</th>
               </tr>
             </thead>
@@ -97,8 +99,8 @@ export default function RulesPage() {
                       <span className="mnum" style={{ fontSize: 10, minWidth: 30 }}>{rule.perf}%</span>
                     </div>
                   </td>
-                  <td>
-                    <span className={"chip " + (rule.active ? "m" : "d")}>
+                  <td style={{ whiteSpace: "nowrap", minWidth: 100, paddingRight: 16 }}>
+                    <span className={`chip ${rule.active ? "m" : "d"}`} style={{ width: "max-content", padding: "4px 12px" }}>
                       {rule.active ? "ACTIVE" : "OFF"}
                     </span>
                   </td>
@@ -109,8 +111,10 @@ export default function RulesPage() {
                   </td>
                 </tr>
               ))}
-            </tbody>
-          </table>
+              </tbody>
+              </table>
+            </div>
+          </div>
         </div>
 
         {/* RIGHT — rule editor */}
@@ -192,7 +196,7 @@ export default function RulesPage() {
               </div>
               <div className="tl-row gray">
                 <div className="tl-time">08/01/2024 · 14:22</div>
-                <div className="tl-msg"><b>HM</b> thêm điều kiện bank IN ["VCB","CTB"]</div>
+                <div className="tl-msg"><b>HM</b> thêm điều kiện bank IN [&quot;VCB&quot;,&quot;CTB&quot;]</div>
               </div>
             </div>
           </div>

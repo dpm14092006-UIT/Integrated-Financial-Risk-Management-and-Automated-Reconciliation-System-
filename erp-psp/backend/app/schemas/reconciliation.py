@@ -1,4 +1,6 @@
-from datetime import date, datetime
+from __future__ import annotations
+
+from datetime import date as DateType, datetime
 from decimal import Decimal
 from typing import Literal
 from uuid import UUID
@@ -37,11 +39,17 @@ class ReconciliationResult(BaseModel):
     assigned_to: str | None = None
     resolved_at: datetime | None = None
     created_at: datetime
+    txn_ref: str | None = None
+    date: DateType | None = None
+    amount: Decimal | None = None
+    currency: str | None = None
+    bank: str | None = None
+    description: str | None = None
 
 
 class ReconciliationRunRequest(BaseModel):
-    from_date: date
-    to_date: date
+    from_date: DateType
+    to_date: DateType
     bank_code: BankCode
 
 
