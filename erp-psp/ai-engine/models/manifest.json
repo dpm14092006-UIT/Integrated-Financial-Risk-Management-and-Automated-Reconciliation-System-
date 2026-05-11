@@ -1,5 +1,5 @@
 {
-  "model_version": "ibm-v3.0",
+  "model_version": "ibm-v4.0",
   "features": [
     "amount_log_norm",
     "is_round_number",
@@ -11,18 +11,25 @@
     "is_high_value",
     "sender_activity",
     "sender_avg_log",
-    "sender_zscore"
+    "sender_zscore",
+    "receiver_activity",
+    "bank_pair_freq",
+    "txn_count_1h",
+    "txn_count_24h",
+    "fan_out_ratio",
+    "circular_flag",
+    "amount_percentile_bank"
   ],
-  "n_features": 11,
-  "auc_roc": 0.8274,
-  "f1_score": 0.0131,
-  "best_threshold": 0.8855,
+  "n_features": 18,
+  "auc_roc": 0.9378,
+  "f1_score": 0.7862,
+  "best_threshold": 0.724,
   "base_models": [
     "extra_trees",
     "catboost",
     "histgb",
     "anomaly"
   ],
-  "trained_on": "IBM AML HI-Small (v3, no leakage)",
-  "leakage_check": "PASS - split-first, no target encoding"
+  "trained_on": "IBM AML HI-Large (v4, Polars Parquet pipeline)",
+  "leakage_check": "PASS - chronological split, train-only aggregate stats"
 }

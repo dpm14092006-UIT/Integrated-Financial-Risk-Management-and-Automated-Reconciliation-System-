@@ -23,12 +23,20 @@ export default function LoginPage() {
   const {
     register,
     handleSubmit,
+    setValue,
     setError,
     formState: { errors, isSubmitting },
   } = useForm<LoginForm>({
     resolver: zodResolver(schema),
-    defaultValues: { email: "finance@psp.vn", password: "" },
+    defaultValues: { email: "finance@psp.vn", password: "finance@psp.vn" },
   });
+
+  const selectRole = (role: "FINANCE" | "CFO") => {
+    setRoleHint(role);
+    const email = role === "FINANCE" ? "finance@psp.vn" : "cfo@psp.vn";
+    setValue("email", email, { shouldValidate: true });
+    setValue("password", email, { shouldValidate: true });
+  };
 
   const onSubmit = async (values: LoginForm) => {
     try {
@@ -87,8 +95,8 @@ export default function LoginPage() {
 
             {/* role chips */}
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6, marginBottom: 18 }}>
-              <RoleChip label="Kế toán" desc="Finance workspace" active={roleHint === "FINANCE"} onClick={() => setRoleHint("FINANCE")} />
-              <RoleChip label="CFO" desc="Executive console" active={roleHint === "CFO"} onClick={() => setRoleHint("CFO")} />
+              <RoleChip label="Kế toán" desc="finance@psp.vn" active={roleHint === "FINANCE"} onClick={() => selectRole("FINANCE")} />
+              <RoleChip label="CFO" desc="cfo@psp.vn" active={roleHint === "CFO"} onClick={() => selectRole("CFO")} />
             </div>
 
             <form onSubmit={handleSubmit(onSubmit)}>
