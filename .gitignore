@@ -62,3 +62,9 @@ pnpm-debug.log*
 **/ai-engine/models/checkpoints/
 **/demo_output/
 **/artifacts/
+
+# Large ML model files (>100MB — cannot push to GitHub without LFS)
+# Manifest + small models (.cbm, meta, histgb) vẫn được push
+**/ai-engine/models/**/extra_trees_model.joblib
+**/ai-engine/models/**/anomaly_detector.joblib
+**/ai-engine/models/**/.tmp/

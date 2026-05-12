@@ -1,0 +1,263 @@
+{
+  "tên": "Kế hoạch kết nối Model v4-20M vào hệ thống ERP-PSP realtime",
+  "ngày_tạo": "2026-05-12",
+  "mục_tiêu": "Thay thế StackingEnsemble cũ (lgbm.pkl/catboost.pkl format) bằng v4 ensemble (models/20m/*.joblib), đồng thời cập nhật feature engineering để tính đủ 18 features từ dữ liệu giao dịch realtime",
+  "ưu_tiên": "HIGH — model đã train xong, cần deploy để hệ thống thực sự dùng AI thay vì heuristic fallback",
+
+  "phân_tích_gap": {
+    "gap_1_format_model": {
+      "mô_tả": "Service hiện tại load artifacts/*.pkl (lgbm, catboost, meta), v4 dùng models/20m/*.joblib (extra_trees, catboost.cbm, histgb, anomaly, meta)",
+      "file_cần_sửa": "src/models/stacking_ensemble.py",
+      "mức_độ": "HIGH — không tương thích hoàn toàn"
+    },
+    "gap_2_features": {
+      "mô_tả": "Service nhận {transaction_id, channel, amount, currency} — chỉ đủ tính 4/18 features. Cần thêm: sender_activity, sender_zscore, receiver_activity, bank_pair_freq, txn_count_1h, txn_count_24h, fan_out_ratio, circular_flag, amount_percentile_bank",
+      "file_cần_sửa": "src/service.py + src/feature_engineering.py",
+      "mức_độ": "HIGH — cần DB lookup realtime"
+    },
+    "gap_3_request_schema": {
+      "mô_tả": "RiskRequest hiện có {transaction_id, channel, amount, currency}. Cần thêm: from_account, to_account, from_bank, to_bank, amount_received, payment_currency, timestamp để tính cross-border, FX, sender stats",
+      "file_cần_sửa": "src/service.py (RiskRequest model)",
+      "mức_độ": "MEDIUM — backend risk_service.py cần truyền thêm fields"
+    },
+    "gap_4_aggregate_stats": {
+      "mô_tả": "sender_zscore cần (sender_mean, sender_std) từ training set, txn_count_1h cần lịch sử giao dịch trong 1h, circular_flag cần lookup giao dịch ngược chiều trong 48h",
+      "giải_pháp": "Tính online từ DuckDB transactions table + lưu sender_stats từ training vào file",
+      "mức_độ": "HIGH — phức tạp nhất"
+    }
+  },
+
+  "kiến_trúc_mới": {
+    "mô_tả": "V4InferenceEngine thay thế StackingEnsemble, tích hợp DB lookup cho aggregate features",
+    "luồng_xử_lý": [
+      "1. Request đến POST /score với đầy đủ transaction fields",
+      "2. V4FeatureBuilder tính 8 row-level features (không cần DB)",
+      "3. V4FeatureBuilder lookup DuckDB: sender stats, receiver count, bank pair freq",
+      "4. V4FeatureBuilder query: txn_count_1h, txn_count_24h, fan_out từ transactions table",
+      "5. V4FeatureBuilder query: circular_flag (giao dịch ngược chiều 48h)",
+      "6. V4FeatureBuilder tính amount_percentile_bank từ recent transactions",
+      "7. V4InferenceEngine chạy 4 base models → MetaModel → final score",
+      "8. Trả về risk_score, risk_level, top features"
+    ]
+  },
+
+  "các_bước_thực_hiện": [
+    {
+      "bước": 1,
+      "tên": "Tạo src/v4_ensemble.py — loader cho v4 model format",
+      "mô_tả": "Class V4Ensemble load đúng file format mới: extra_trees_model.joblib, catboost_model.cbm, histgb_model.joblib, anomaly_detector.joblib, meta_model.joblib",
+      "file": "erp-psp/ai-engine/src/v4_ensemble.py",
+      "logic": {
+        "load": [
+          "extra_trees = joblib.load(models_dir / 'extra_trees_model.joblib')",
+          "catboost = CatBoost().load_model(models_dir / 'catboost_model.cbm')",
+          "histgb = joblib.load(models_dir / 'histgb_model.joblib')",
+          "anomaly = joblib.load(models_dir / 'anomaly_detector.joblib')",
+          "meta = joblib.load(models_dir / 'meta_model.joblib')",
+          "manifest = json.load(models_dir / 'manifest.json')"
+        ],
+        "predict": [
+          "X = np.array([[f1, f2, ..., f18]])  # 18 features đã tính",
+          "et_score = extra_trees.predict_proba(X)[0][1]",
+          "cb_score = catboost.predict(X, prediction_type='Probability')[0][1]",
+          "hg_score = histgb.predict_proba(X)[0][1]",
+          "anomaly_score = -anomaly.score_samples(X)[0]  # inverted: cao = anomaly",
+          "meta_X = [[et_score, cb_score, hg_score, anomaly_score]]",
+          "final_score = meta.predict_proba(meta_X)[0][1]"
+        ]
+      },
+      "ước_tính": "30 phút"
+    },
+    {
+      "bước": 2,
+      "tên": "Export sender_stats từ training data",
+      "mô_tả": "Script một lần: đọc data/20m/train.parquet → tính sender_mean, sender_std, global_mean → lưu vào models/20m/sender_stats.parquet",
+      "file": "erp-psp/ai-engine/scripts/export_sender_stats.py",
+      "logic": {
+        "input": "data/20m/train.parquet",
+        "output": "models/20m/sender_stats.parquet + models/20m/global_stats.json",
+        "sql": "SELECT from_account, AVG(amount_paid) as mean, STDDEV(amount_paid) as std, COUNT(*) as count FROM train GROUP BY from_account",
+        "global_stats": "{'global_mean': float, 'amount_p95': float, 'amount_max_log': float}"
+      },
+      "ước_tính": "10 phút code + 5 phút chạy"
+    },
+    {
+      "bước": 3,
+      "tên": "Tạo src/v4_feature_builder.py — tính 18 features realtime",
+      "mô_tả": "V4FeatureBuilder nhận transaction dict + DuckDB connection → trả về numpy array 18 features đúng thứ tự",
+      "file": "erp-psp/ai-engine/src/v4_feature_builder.py",
+      "features_theo_nhóm": {
+        "row_level_không_cần_DB": [
+          "amount_log_norm = log(amount+1) / amount_max_log  # từ global_stats.json",
+          "is_round_number = 1 if amount % 1000 == 0 or amount % 10000 == 0",
+          "high_risk_channel = 1 if channel in {'Bitcoin','Crypto'}",
+          "currency_risk = 1 if currency in {'Bitcoin','Ethereum','USDT','XMR'}",
+          "is_cross_border = 1 if from_bank != to_bank",
+          "has_fx_conversion = 1 if |amount_received - amount_paid| > amount_paid * 0.001",
+          "fx_diff_ratio = |amount_received - amount_paid| / (amount_paid + 1e-9)",
+          "is_high_value = 1 if amount > amount_p95  # từ global_stats.json"
+        ],
+        "sender_aggregates_từ_sender_stats_parquet": [
+          "sender_activity = log(1 + sender_count)  # lookup sender_stats.parquet",
+          "sender_avg_log = log(1 + sender_mean)",
+          "sender_zscore = (amount - sender_mean) / max(sender_std, 1e-9), clip(-10, 10)"
+        ],
+        "receiver_và_pair_từ_DB": [
+          "receiver_activity = log(1 + COUNT(*) WHERE to_account = ? FROM transactions)",
+          "bank_pair_freq = log(1 + COUNT(*) WHERE from_bank=? AND to_bank=? FROM transactions)"
+        ],
+        "window_features_từ_DB": [
+          "txn_count_1h = COUNT(*) WHERE from_account=? AND timestamp > NOW()-1h FROM transactions",
+          "txn_count_24h = COUNT(*) WHERE from_account=? AND timestamp > NOW()-24h",
+          "unique_recipients_24h = COUNT(DISTINCT to_account) WHERE from_account=? AND timestamp > NOW()-24h",
+          "fan_out_ratio = unique_recipients_24h / max(txn_count_24h, 1)"
+        ],
+        "circular_flag_từ_DB": [
+          "circular_flag = 1 if EXISTS(SELECT 1 FROM transactions WHERE from_account=to_account_current AND to_account=from_account_current AND timestamp BETWEEN NOW()-48h AND NOW())"
+        ],
+        "percentile_từ_DB": [
+          "amount_percentile_bank = PERCENT_RANK() của amount trong 30 ngày gần nhất cùng from_bank"
+        ]
+      },
+      "note_performance": "Các DB query cần index trên (from_account, timestamp) và (to_account, timestamp). Latency mục tiêu < 100ms.",
+      "ước_tính": "2-3 giờ"
+    },
+    {
+      "bước": 4,
+      "tên": "Cập nhật src/service.py — dùng V4Ensemble + V4FeatureBuilder",
+      "mô_tả": "Thay StackingEnsemble bằng V4Ensemble, thêm DuckDB connection, mở rộng RiskRequest schema",
+      "file": "erp-psp/ai-engine/src/service.py",
+      "thay_đổi": {
+        "RiskRequest_thêm_fields": [
+          "from_account: str",
+          "to_account: str",
+          "from_bank: str",
+          "to_bank: str",
+          "amount_received: float = 0.0",
+          "payment_currency: str = ''",
+          "timestamp: str = ''  # ISO format"
+        ],
+        "startup": [
+          "ensemble = V4Ensemble.load('models/20m/')",
+          "db_conn = duckdb.connect('../../data/erp.duckdb', read_only=True)",
+          "feature_builder = V4FeatureBuilder(db_conn, 'models/20m/sender_stats.parquet', 'models/20m/global_stats.json')"
+        ],
+        "endpoint_score": [
+          "features = feature_builder.build(request.model_dump())",
+          "score = ensemble.predict(features)",
+          "return {risk_score, risk_level, top_features}"
+        ],
+        "manifest_version": "Đọc từ models/20m/manifest.json → model_version trong response"
+      },
+      "ước_tính": "1-2 giờ"
+    },
+    {
+      "bước": 5,
+      "tên": "Cập nhật backend risk_service.py — truyền đủ fields cho AI engine",
+      "mô_tả": "Hàm _get_transaction() đã lấy counterparty_account, counterparty_bank — cần map sang from/to account/bank khi gọi /predict",
+      "file": "erp-psp/backend/app/services/risk_service.py",
+      "thay_đổi": [
+        "Thêm from_account, to_account vào payload gửi AI engine",
+        "Thêm from_bank (= bank của hệ thống), to_bank (= counterparty_bank)",
+        "Thêm amount_received, payment_currency từ raw_payload nếu có",
+        "Thêm timestamp = txn_date.isoformat()"
+      ],
+      "ước_tính": "30 phút"
+    },
+    {
+      "bước": 6,
+      "tên": "Thêm DB index cho performance",
+      "mô_tả": "Window queries cần index để đạt latency < 100ms trên production",
+      "file": "erp-psp/backend/app/db/migrations.py",
+      "indexes": [
+        "CREATE INDEX IF NOT EXISTS idx_txn_from_account_date ON transactions(from_account, txn_date)",
+        "CREATE INDEX IF NOT EXISTS idx_txn_to_account ON transactions(to_account)",
+        "CREATE INDEX IF NOT EXISTS idx_txn_bank_pair ON transactions(counterparty_bank, txn_date)"
+      ],
+      "ước_tính": "15 phút"
+    },
+    {
+      "bước": 7,
+      "tên": "Test integration end-to-end",
+      "mô_tả": "Chạy test pipeline: tạo giao dịch test → gọi AI engine → verify score, latency, XAI features",
+      "files": [
+        "erp-psp/tests/integration/test_ai_latency.py — cập nhật với 18 features",
+        "erp-psp/tests/integration/test_full_pipeline.py — thêm v4 endpoint test"
+      ],
+      "test_cases": [
+        "Giao dịch bình thường → score < 0.3",
+        "Giao dịch crypto cross-border high-value → score > 0.7",
+        "Sender mới (unseen) → không crash, score hợp lý",
+        "Latency < 200ms cho 95th percentile"
+      ],
+      "ước_tính": "1 giờ"
+    }
+  ],
+
+  "thứ_tự_ưu_tiên": {
+    "giai_đoạn_1_tối_thiểu_để_chạy": {
+      "mô_tả": "Kết nối model v4 với 8 row-level features (không cần DB lookup) — nhanh nhất, loại bỏ heuristic fallback",
+      "các_bước": [1, 4],
+      "features_khả_dụng": 8,
+      "thời_gian": "~2 giờ",
+      "improvement": "Từ heuristic → ML model, AUC ~0.85 (chỉ với row-level features)"
+    },
+    "giai_đoạn_2_đầy_đủ": {
+      "mô_tả": "Thêm sender stats + DB window queries → đủ 18 features như khi training",
+      "các_bước": [2, 3, 5, 6],
+      "features_khả_dụng": 18,
+      "thời_gian": "~1 ngày",
+      "improvement": "Full performance: AUC 0.9908, Recall 0.78"
+    },
+    "giai_đoạn_3_production": {
+      "mô_tả": "Test đầy đủ, monitoring, performance tuning",
+      "các_bước": [7],
+      "thời_gian": "~4 giờ"
+    }
+  },
+
+  "rủi_ro_và_giải_pháp": [
+    {
+      "rủi_ro": "DB query latency > 100ms làm chậm mỗi giao dịch",
+      "giải_pháp": "Index đúng cột + cache sender_stats vào RAM (Polars DataFrame) khi startup"
+    },
+    {
+      "rủi_ro": "sender_stats.parquet nặng — load chậm khi startup",
+      "giải_pháp": "Load vào RAM một lần khi startup, giữ trong memory suốt lifetime service"
+    },
+    {
+      "rủi_ro": "transactions table không có đủ lịch sử → window features = 0",
+      "giải_pháp": "COALESCE về 0 — an toàn, model đã được train với trường hợp này"
+    },
+    {
+      "rủi_ro": "Circular flag query 48h quét nhiều dữ liệu",
+      "giải_pháp": "Giới hạn index scan bằng timestamp range + chỉ xét 1000 giao dịch gần nhất"
+    },
+    {
+      "rủi_ro": "RiskRequest schema thay đổi → backend cũ không tương thích",
+      "giải_pháp": "Tất cả fields mới có default value → backward compatible"
+    }
+  ],
+
+  "files_cần_tạo_mới": [
+    "erp-psp/ai-engine/src/v4_ensemble.py",
+    "erp-psp/ai-engine/src/v4_feature_builder.py",
+    "erp-psp/ai-engine/scripts/export_sender_stats.py"
+  ],
+  "files_cần_sửa": [
+    "erp-psp/ai-engine/src/service.py",
+    "erp-psp/backend/app/services/risk_service.py",
+    "erp-psp/backend/app/db/migrations.py",
+    "erp-psp/ai-engine/config.yaml"
+  ],
+  "config_yaml_thay_đổi": {
+    "model_dir": "models/20m/",
+    "model_version": "v4.0.0",
+    "risk_thresholds": {
+      "LOW": 0.3,
+      "MEDIUM": 0.6,
+      "HIGH": 0.85,
+      "CRITICAL": 1.0
+    }
+  }
+}
