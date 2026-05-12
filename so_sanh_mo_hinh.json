@@ -1,10 +1,10 @@
 {
   "tiêu_đề": "So sánh mô hình: v3-baseline vs v4-14M vs v4-20M",
   "ngày_tạo": "2026-05-12 04:41",
-  "cập_nhật": "2026-05-12 12:15 — v4-14M retrain hoàn thành (sender_zscore fix)",
+  "cập_nhật": "2026-05-12 13:05 — cả hai retrain hoàn thành (sender_zscore fix)",
   "tóm_tắt": {
-    "kết_luận": "v4-20M là tốt nhất (đang retrain), v4-14M đã hoàn thành với AUC 0.9797 sau khi fix sender_zscore bug",
-    "khuyến_nghị": "Chờ v4-20M retrain xong để xác nhận kết quả cuối cùng trước khi deploy production"
+    "kết_luận": "v4-20M là tốt nhất: AUC 0.9908, F1 0.5297, Recall fraud 0.78 — vượt xa v3 baseline",
+    "khuyến_nghị": "Deploy v4-20M (models/20m/) cho production. v4-14M dự phòng nếu cần training nhanh hơn."
   },
   "bảng_so_sánh": {
     "v3_baseline": {
@@ -15,11 +15,13 @@
       "precision_fraud": "N/A",
       "recall_fraud": "N/A",
       "accuracy": "N/A",
+      "best_threshold": "N/A",
       "training_time": "~7-10 phút",
-      "note": "Random split — có data leakage, F1 thấp do fraud rate 0.126%"
+      "trạng_thái": "Deprecated",
+      "note": "Random split có data leakage, F1 thấp do fraud rate 0.126% chưa xử lý"
     },
     "v4_14M": {
-      "dataset": "HI-Large Parquet (9.8M train rows)",
+      "dataset": "HI-Large Parquet (9.8M train / 2.1M val / 2.1M test)",
       "features": 18,
       "auc_roc": 0.9797,
       "f1_score": 0.4966,
@@ -27,72 +29,87 @@
       "precision_fraud": 0.42,
       "recall_fraud": 0.61,
       "accuracy": 0.98,
-      "training_time": "~128 phút (ExtraTrees 93' + CatBoost 4' + HistGBM 30' + IsoForest 2' + Meta 1')",
+      "training_time": "128 phút tổng (ExtraTrees 93' + CatBoost 4' + HistGBM 30' + IsoForest 2' + Meta <1')",
       "sub_models": {
         "extra_trees_val_auc": 0.9812,
+        "extra_trees_oob": 0.9600,
         "catboost_val_auc": 0.9792,
+        "catboost_best_iter": 89,
         "histgb_val_auc": 0.9861,
-        "extra_trees_oob": 0.9600
+        "histgb_iterations": 1000
       },
-      "leakage_check": "PASS - chronological split, train-only aggregate stats",
-      "sender_zscore_fix": "APPLIED — clip(-10, 10), commit a915c6e",
-      "trạng_thái": "✅ Hoàn thành (retrain sạch)"
+      "leakage_check": "PASS",
+      "sender_zscore_fix": "APPLIED (clip [-10,10])",
+      "artifact_dir": "erp-psp/ai-engine/models/14m/",
+      "trạng_thái": "✅ Hoàn thành"
     },
     "v4_20M": {
-      "dataset": "HI-Large Parquet (14M train rows)",
+      "dataset": "HI-Large Parquet (14M train / 3M val / 3M test)",
       "features": 18,
-      "auc_roc": "pending — đang retrain",
-      "f1_score": "pending",
-      "best_threshold": "pending",
-      "precision_fraud": "pending",
-      "recall_fraud": "pending",
-      "accuracy": "pending",
-      "training_time": "~150+ phút (ước tính)",
+      "auc_roc": 0.9908,
+      "f1_score": 0.5297,
+      "best_threshold": 0.9537,
+      "precision_fraud": 0.40,
+      "recall_fraud": 0.78,
+      "accuracy": 0.98,
+      "training_time": "~150 phút tổng (ExtraTrees 106' + CatBoost 13' + HistGBM 29' + IsoForest 1' + Meta <1')",
       "sub_models": {
         "extra_trees_val_auc": 0.9878,
         "extra_trees_oob": 0.9559,
         "catboost_val_auc": 0.9879,
-        "histgb_val_auc": "pending"
+        "catboost_best_iter": 256,
+        "histgb_val_auc": 0.9879,
+        "histgb_iterations": 1000
       },
       "leakage_check": "PASS",
-      "sender_zscore_fix": "APPLIED — clip(-10, 10), commit a915c6e",
-      "trạng_thái": "🔄 Đang chạy [3/5] HistGBM"
+      "sender_zscore_fix": "APPLIED (clip [-10,10])",
+      "artifact_dir": "erp-psp/ai-engine/models/20m/",
+      "trạng_thái": "✅ Hoàn thành — BEST MODEL"
     }
   },
   "cải_thiện_so_với_v3": {
     "v4_14M": {
-      "auc_roc_tuyệt_đối": "+0.1523",
-      "auc_roc_phần_trăm": "+18.4% (0.8274→0.9797)",
-      "f1_tuyệt_đối": "+0.4835",
-      "f1_phần_trăm": "+3691% (0.0131→0.4966)",
+      "auc_roc": "+18.4% (0.8274 → 0.9797)",
+      "f1_score": "+3691% (0.0131 → 0.4966)",
       "recall_fraud": "N/A → 0.61",
-      "dữ_liệu_training": "9.8x nhiều hơn (1M → 9.8M rows)"
+      "dữ_liệu_training": "9.8x nhiều hơn"
     },
     "v4_20M": {
-      "note": "Chờ retrain hoàn thành"
+      "auc_roc": "+19.7% (0.8274 → 0.9908)",
+      "f1_score": "+3944% (0.0131 → 0.5297)",
+      "recall_fraud": "N/A → 0.78",
+      "dữ_liệu_training": "14x nhiều hơn"
     }
+  },
+  "so_sánh_14M_vs_20M": {
+    "auc_roc": "0.9797 vs 0.9908 (+0.0111)",
+    "f1_score": "0.4966 vs 0.5297 (+0.033)",
+    "recall_fraud": "0.61 vs 0.78 (+0.17) — 20M bắt thêm 17% gian lận",
+    "precision_fraud": "0.42 vs 0.40 (-0.02) — trade-off nhỏ",
+    "training_time": "128 phút vs ~150 phút (+22 phút)",
+    "kết_luận": "20M tốt hơn đáng kể về recall — quan trọng hơn precision trong AML"
   },
   "thay_đổi_pipeline": {
     "format": "CSV → Parquet ZSTD (17GB → 3.1GB)",
     "features": "11 → 18 (+window, +circular, +receiver, +pair, +percentile)",
-    "anti_leakage": "split-first + train-only aggregates + LEFT JOIN val/test",
-    "sampling": "stratified (all fraud + reservoir sample legit)",
-    "bug_fix": "sender_zscore clipped [-10,10] — tránh explosion val/test (max cũ: 282B)"
+    "anti_leakage": "chronological split 70/15/15 + train-only aggregates + LEFT JOIN val/test",
+    "sampling": "stratified (all fraud + reservoir sample legit, fraud rate 0.126% → 1.1%)",
+    "bug_fix": "sender_zscore clipped [-10,10] — fix explosion val/test (max cũ: 282 tỷ)"
   },
-  "tiến_độ_training_v4_retrain": {
+  "tiến_độ_training_retrain": {
     "14M": {
       "[1/5]_ExtraTrees": "✅ 5584.8s — OOB=0.9600, Val AUC=0.9812",
       "[2/5]_CatBoost": "✅ 261.2s — iter=89 (early stop), Val AUC=0.9792",
       "[3/5]_HistGBM": "✅ 1805.6s — 1000 iter, Val AUC=0.9861",
       "[4/5]_IsoForest": "✅ 105.2s",
-      "[5/5]_MetaModel": "✅ — Test AUC=0.9797, F1=0.4966"
+      "[5/5]_MetaModel": "✅ Test AUC=0.9797, F1=0.4966, Recall=0.61, Precision=0.42"
     },
     "20M": {
       "[1/5]_ExtraTrees": "✅ 6374.3s — OOB=0.9559, Val AUC=0.9878",
       "[2/5]_CatBoost": "✅ 783.4s — iter=256 (early stop), Val AUC=0.9879",
-      "[3/5]_HistGBM": "🔄 Đang chạy",
-      "[4/5]_IsoForest": "⏳ Chờ",
-      "[5/5]_MetaModel": "⏳ Chờ"
+      "[3/5]_HistGBM": "✅ 1734.8s — 1000 iter, Val AUC=0.9879",
+      "[4/5]_IsoForest": "✅ 60.2s",
+      "[5/5]_MetaModel": "✅ Test AUC=0.9908, F1=0.5297, Recall=0.78, Precision=0.40"
     }
   }
 }
