@@ -159,6 +159,7 @@ button:disabled{cursor:not-allowed;opacity:.65}
 .chip.s{background:var(--blue-bg);color:var(--blue-d)}
 .chip.v{background:var(--violet-bg);color:var(--violet)}
 .chip.dot::before{content:'';width:6px;height:6px;border-radius:50%;background:currentColor;display:inline-block;opacity:.9;flex-shrink:0}
+.src-chip{display:inline-flex;min-width:max-content;overflow:visible}
 
 /* table */
 .tb-tbl{width:100%;border-collapse:collapse;font-size:12px;font-family:var(--ui)}

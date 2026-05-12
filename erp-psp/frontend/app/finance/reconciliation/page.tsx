@@ -1,8 +1,8 @@
 "use client";
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 
 import {
   useImportStatement,
@@ -21,8 +21,14 @@ const TABS: { key: Tab; label: string; bdClass?: string }[] = [
   { key: "REJECTED", label: "Đã reject" },
 ];
 
+function parseTab(value: string | null): Tab {
+  if (value === "PARTIAL" || value === "MATCHED" || value === "REJECTED") return value;
+  return "UNMATCHED";
+}
+
 export default function WorklistPage() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const [activeTab, setActiveTab] = useState<Tab>("UNMATCHED");
   const [search, setSearch] = useState("");
   const [bankFilter, setBankFilter] = useState("Tất cả · 3");
@@ -33,6 +39,10 @@ export default function WorklistPage() {
     queryKey: ["reconciliation", "ALL"],
     queryFn: () => reconciliationService.listResults({}),
   });
+
+  useEffect(() => {
+    setActiveTab(parseTab(searchParams.get("tab")));
+  }, [searchParams]);
 
   const counts = useMemo(() => {
     const buckets: Record<Tab, number> = { MATCHED: 0, PARTIAL: 0, UNMATCHED: 0, REJECTED: 0 };
@@ -93,7 +103,13 @@ export default function WorklistPage() {
           <div
             key={tab.key}
             className={"tab" + (activeTab === tab.key ? " on" : "")}
-            onClick={() => setActiveTab(tab.key)}
+            onClick={() => {
+              setActiveTab(tab.key);
+              router.replace(
+                tab.key === "UNMATCHED" ? "/finance/reconciliation" : `/finance/reconciliation?tab=${tab.key}`,
+                { scroll: false }
+              );
+            }}
           >
             {tab.label}
             <span className={"ct" + (tab.bdClass ? " " + tab.bdClass : "")}>

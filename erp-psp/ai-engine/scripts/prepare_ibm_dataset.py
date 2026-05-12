@@ -27,7 +27,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PROJECT_ROOT = ROOT.parent
-DEFAULT_SOURCE = PROJECT_ROOT / "data" / "HI-Large_Trans.parquet"
+DEFAULT_SOURCE = ROOT / "data" / "HI-Large_Trans.parquet"
 DEFAULT_OUT = ROOT / "data"
 
 CRYPTO_FORMATS = ["Bitcoin", "Crypto"]

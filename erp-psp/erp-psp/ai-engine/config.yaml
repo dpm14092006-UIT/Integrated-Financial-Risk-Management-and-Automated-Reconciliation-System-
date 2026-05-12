@@ -1,0 +1,22 @@
+risk_thresholds:
+  LOW: 0.3
+  MEDIUM: 0.6
+  HIGH: 0.85
+  CRITICAL: 1.0
+model_version: "v4.0.0"
+meta_features:
+  - anomaly_score
+  - lgbm_score
+  - catboost_score
+  - amount_log
+  - txn_count_1h
+  - txn_count_24h
+  - fan_out_ratio
+  - circular_flag
+  - sender_activity
+  - receiver_activity
+  - bank_pair_freq
+  - amount_percentile_bank
+  - currency_mismatch
+shap_top_n: 6
+anomaly_vote_threshold: 1

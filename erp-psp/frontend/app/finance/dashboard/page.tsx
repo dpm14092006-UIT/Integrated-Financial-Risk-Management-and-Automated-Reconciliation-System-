@@ -22,10 +22,10 @@ const FALLBACK_ROWS: TrialBalanceRow[] = [
 ];
 
 const JOURNALS = [
-  { jv: "JV-2605-0142", d: "11/05", m: "VCB MDR · FT26051102", dr: "6111", cr: "1121", a: "62.500", src: "recon · auto", st: "m" },
+  { jv: "JV-2605-0142", d: "11/05", m: "VCB MDR · FT26051102", dr: "6111", cr: "1121", a: "62.500", src: "RECON · AUTO", st: "m" },
   { jv: "JV-2605-0141", d: "11/05", m: "Doanh thu payout · ABC", dr: "1311", cr: "5111", a: "12.500.000", src: "ERP", st: "m" },
   { jv: "JV-2605-0140", d: "11/05", m: "Lương kỳ 1 · TNHH MAI ANH", dr: "3341", cr: "1121", a: "14.300.000", src: "HRMS", st: "m" },
-  { jv: "JV-2605-0139", d: "10/05", m: "Hoàn thuế GTGT T04/26", dr: "1121", cr: "13311", a: "2.700.000", src: "recon · auto", st: "m" },
+  { jv: "JV-2605-0139", d: "10/05", m: "Hoàn thuế GTGT T04/26", dr: "1121", cr: "13311", a: "2.700.000", src: "RECON · AUTO", st: "m" },
   { jv: "JV-2605-0138", d: "10/05", m: "INTL settlement REF 882", dr: "1122", cr: "1311", a: "22.000 $", src: "CTB", st: "p" },
   { jv: "JV-2605-0137", d: "10/05", m: "Khấu hao TSCĐ T5/26", dr: "6427", cr: "2141", a: "48.250.000", src: "FA · auto", st: "m" },
   { jv: "JV-2605-0136", d: "09/05", m: "Trích BHXH · 22% lương", dr: "6422", cr: "3382", a: "11.250.000", src: "HRMS", st: "m" },
@@ -220,7 +220,7 @@ function JournalRow({ jv, d, m, dr, cr, a, src, st }: { jv: string; d: string; m
       <td className="ref">{dr}</td>
       <td className="ref">{cr}</td>
       <td className="num" style={{ color: "var(--t0)", fontWeight: 600 }}>{a}</td>
-      <td><span className="chip d">{src}</span></td>
+      <td><span className="chip d src-chip">{src}</span></td>
       <td><span className={"chip " + st}>{st === "m" ? "✓ Posted" : st === "p" ? "≈ Partial" : "! Hold"}</span></td>
     </tr>
   );

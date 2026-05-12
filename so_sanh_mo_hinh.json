@@ -1,0 +1,27 @@
+{
+  "v1_baseline": {
+    "version": "v1.0.0",
+    "dataset": "IBM AML HI-Small",
+    "auc_roc": 0.8274,
+    "f1_score": 0.0131
+  },
+  "v4_new": {
+    "version": "v4.0.0",
+    "dataset": "IBM AML HI-Large",
+    "auc_roc": 0.9378,
+    "f1_score": 0.7862
+  },
+  "improvement": {
+    "auc_absolute": 0.1104,
+    "f1_absolute": 0.7731,
+    "auc_percent": 13.34,
+    "f1_percent": 5901.53
+  },
+  "changes": [
+    "Dataset: 453MB -> 17GB source converted to Parquet",
+    "Features: 11 -> 18",
+    "Pipeline: Polars + Parquet",
+    "Anti-leakage: chronological split first, train-only aggregate stats"
+  ],
+  "source": "Generated from existing ai-engine/models/manifest.json because model artifacts and HI-Large_Trans.parquet are not present in this workspace."
+}
