@@ -21,9 +21,9 @@
     "amount_percentile_bank"
   ],
   "n_features": 18,
-  "auc_roc": 0.9909,
-  "f1_score": 0.534,
-  "best_threshold": 0.9546,
+  "auc_roc": 0.9908,
+  "f1_score": 0.5297,
+  "best_threshold": 0.9537,
   "base_models": [
     "extra_trees",
     "catboost",
