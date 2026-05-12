@@ -397,6 +397,7 @@ def apply_train_stats(
             .cast(pl.Float32)
             .fill_nan(0.0)
             .fill_null(0.0)
+            .clip(-10.0, 10.0)  # prevent explosion for unseen senders in val/test
             .alias("sender_zscore"),
             pl.col("_receiver_count").fill_null(0.0).log1p().alias("receiver_activity"),
             pl.col("_bank_pair_count").fill_null(0.0).log1p().alias("bank_pair_freq"),

@@ -1,0 +1,534 @@
+{
+  "tên_dự_án": "ERP-PSP AI Engine — Lịch sử mô hình phát hiện gian lận (AML)",
+  "cập_nhật_lần_cuối": "2026-05-12",
+  "tác_giả": "ERP-PSP Team",
+  "mô_tả": "Tài liệu chi tiết từng phiên bản mô hình AI, công nghệ sử dụng, hiệu năng và lý do nâng cấp",
+
+  "phiên_bản": [
+    {
+      "version": "v1.0 — Rule-based Heuristic",
+      "thời_điểm": "Phase 1 — khởi tạo hệ thống",
+      "commit_liên_quan": "7b931e5",
+      "trạng_thái": "Legacy (fallback khi ML engine down)",
+      "mô_tả": "Hệ thống chấm điểm rủi ro thuần rule-based, không có ML. Được dùng làm fallback khi AI Engine không available.",
+
+      "kiến_trúc": {
+        "loại": "Rule-based scoring",
+        "framework": "Python thuần, FastAPI",
+        "inference_endpoint": "POST /score, POST /predict",
+        "fallback": true
+      },
+
+      "luật_chấm_điểm": {
+        "pre_screen_BLOCK": "score = 0.95",
+        "blacklist_OFAC_UN_EU": "score = 0.95",
+        "HIGH_VALUE_ALERT": "score = max(0.45)",
+        "VELOCITY_1H_HIGH": "score = max(0.60)",
+        "VELOCITY_24H_HIGH": "score = max(0.50)",
+        "amount_VND_ge_5ty": "score = max(0.70)",
+        "amount_VND_ge_1ty": "score = max(0.45)",
+        "channel_CRYPTO_SWIFT": "score = max(0.35)",
+        "ROUND_AMOUNT_ALERT": "score = max(0.35)"
+      },
+
+      "mức_rủi_ro": {
+        "CRITICAL": "score >= 0.85",
+        "HIGH": "score >= 0.60",
+        "MEDIUM": "score >= 0.35",
+        "LOW": "score < 0.35"
+      },
+
+      "hiệu_năng": {
+        "auc_roc": "N/A (không có ML)",
+        "f1_score": "N/A",
+        "nhận_xét": "Nhanh (<1ms/giao dịch), không cần training, nhưng bỏ sót pattern phức tạp"
+      },
+
+      "ưu_điểm": ["Không cần training", "Latency <1ms", "Dễ giải thích cho compliance"],
+      "nhược_điểm": ["Không học từ dữ liệu", "Bỏ sót gian lận tinh vi", "F1 thực tế rất thấp"]
+    },
+
+    {
+      "version": "v2.0 — Stacking Ensemble (LightGBM + CatBoost + ECOD)",
+      "thời_điểm": "Phase 2 — tích hợp ML đầu tiên",
+      "commit_liên_quan": "7b931e5",
+      "trạng_thái": "Deprecated",
+      "mô_tả": "ML ensemble đầu tiên, dùng stacking 4 tầng: anomaly detector → LightGBM → CatBoost → LogisticRegression meta-model. Artifacts lưu dạng .pkl trong artifacts/.",
+
+      "kiến_trúc": {
+        "loại": "4-layer Stacking Ensemble",
+        "framework": "scikit-learn, LightGBM, CatBoost, PyOD, Polars, SHAP",
+        "inference_endpoint": "POST /predict (StackingEnsemble.predict_single)",
+        "artifact_dir": "erp-psp/ai-engine/artifacts/",
+        "config_file": "config.yaml"
+      },
+
+      "mô_hình_thành_phần": [
+        {
+          "tên": "AnomalyDetector (tầng 1)",
+          "thư_viện": "PyOD + scikit-learn",
+          "thuật_toán": ["ECOD (Empirical Cumulative Distribution)", "IsolationForest"],
+          "contamination": 0.01,
+          "n_estimators_isolation_forest": 200,
+          "output": "anomaly_score (0–1)",
+          "file_artifact": "artifacts/anomaly.pkl"
+        },
+        {
+          "tên": "LGBMClassifier (tầng 2)",
+          "thư_viện": "LightGBM",
+          "thuật_toán": "Gradient Boosted Decision Trees (GBDT)",
+          "hyperparameters": {
+            "objective": "binary",
+            "metric": ["binary_logloss", "auc"],
+            "num_leaves": 63,
+            "min_child_samples": 20,
+            "learning_rate": 0.05,
+            "n_estimators": 500,
+            "early_stopping_rounds": 50,
+            "is_unbalance": true
+          },
+          "output": "lgbm_score (xác suất gian lận)",
+          "file_artifact": "artifacts/lgbm.pkl"
+        },
+        {
+          "tên": "CatBoostRiskModel (tầng 2)",
+          "thư_viện": "CatBoost",
+          "thuật_toán": "Gradient Boosting với ordered boosting + symmetric trees",
+          "output": "catboost_score (xác suất gian lận)",
+          "file_artifact": "artifacts/catboost.pkl"
+        },
+        {
+          "tên": "MetaModel (tầng 3 — stacking)",
+          "thư_viện": "scikit-learn",
+          "thuật_toán": "Logistic Regression",
+          "hyperparameters": {
+            "C": 1.0,
+            "solver": "lbfgs",
+            "max_iter": 1000,
+            "class_weight": "balanced"
+          },
+          "đầu_vào": "anomaly_score + lgbm_score + catboost_score + engineered_features",
+          "output": "final_risk_score (0–1)",
+          "file_artifact": "artifacts/meta.pkl"
+        }
+      ],
+
+      "feature_engineering": {
+        "thư_viện": "Polars",
+        "số_features": 11,
+        "các_feature": [
+          "amount_log", "amount_usd_equiv", "currency_mismatch",
+          "high_risk_channel", "round_number", "txn_count_1h",
+          "txn_count_24h", "fan_out_ratio", "circular_flag",
+          "sender_activity", "receiver_activity"
+        ],
+        "note": "txn_count_1h, txn_count_24h, fan_out_ratio, circular_flag bị tắt do Polars rolling_sum_by không hỗ trợ"
+      },
+
+      "xai": {
+        "thư_viện": "SHAP (TreeExplainer)",
+        "top_n_features": 6,
+        "output": "feature_weights list với direction (increase_risk / neutral)"
+      },
+
+      "dataset_training": {
+        "tên": "IBM AML HI-Small",
+        "kích_thước": "453MB CSV",
+        "số_dòng": "~1,000,000",
+        "tỷ_lệ_gian_lận": "0.126%",
+        "split": "random (không chronological — có data leakage)"
+      },
+
+      "hiệu_năng": {
+        "auc_roc": "~0.82 (ước tính)",
+        "f1_score": "~0.01 (rất thấp do imbalance)",
+        "latency_ms": "<50ms/giao dịch",
+        "nhận_xét": "F1 thấp do random split bị data leakage và fraud rate 0.126% không được xử lý"
+      },
+
+      "ưu_điểm": ["Có SHAP explanation", "Stacking ensemble robust hơn single model"],
+      "nhược_điểm": ["Data leakage (random split)", "F1 cực thấp", "4/11 features bị tắt", "Fraud rate chưa được oversample"]
+    },
+
+    {
+      "version": "v3.0 — ML Pipeline No-Leakage (HI-Small)",
+      "thời_điểm": "Phase 3 — fix data leakage",
+      "commit_liên_quan": "5443ce7",
+      "trạng_thái": "Baseline chính thức (deprecated, thay bởi v4)",
+      "mô_tả": "Giữ nguyên stack mô hình v2 nhưng sửa toàn bộ pipeline: chronological split, train-only aggregates, anti-leakage design. AUC-ROC tăng từ ~0.82 lên 0.8274.",
+
+      "kiến_trúc": {
+        "loại": "4-layer Stacking Ensemble (giống v2)",
+        "thay_đổi_so_với_v2": [
+          "Chronological split thay random split",
+          "Aggregate features (sender stats) chỉ tính trên train, JOIN sang val/test",
+          "Stratified sampling để giữ tỷ lệ fraud"
+        ]
+      },
+
+      "mô_hình_thành_phần": [
+        "AnomalyDetector: ECOD + IsolationForest (contamination=0.003)",
+        "LightGBM: 500 estimators, learning_rate=0.05, num_leaves=63",
+        "CatBoost: ordered boosting",
+        "MetaModel: LogisticRegression (C=1.0, balanced)"
+      ],
+
+      "feature_engineering": {
+        "thư_viện": "Polars",
+        "số_features": 11,
+        "split_strategy": "chronological 70/15/15",
+        "anti_leakage": "train-only sender aggregates, LEFT JOIN to val/test"
+      },
+
+      "dataset_training": {
+        "tên": "IBM AML HI-Small",
+        "kích_thước": "453MB CSV",
+        "số_dòng": "~1,000,000",
+        "tỷ_lệ_gian_lận": "0.126%",
+        "split": "chronological 70/15/15 (không leakage)"
+      },
+
+      "hiệu_năng": {
+        "auc_roc": 0.8274,
+        "f1_score": 0.0131,
+        "precision_fraud": "N/A",
+        "recall_fraud": "N/A",
+        "best_threshold": "N/A",
+        "nhận_xét": "AUC tốt nhưng F1 vẫn thấp do dataset nhỏ và fraud rate 0.126%"
+      },
+
+      "ưu_điểm": ["Không có data leakage", "Chronological split đúng thực tế"],
+      "nhược_điểm": ["Dataset quá nhỏ (1M rows)", "F1=0.013 không đủ cho production", "4 window features vẫn bị tắt"]
+    },
+
+    {
+      "version": "v4.0 — HI-Large DuckDB Pipeline (14M variant)",
+      "thời_điểm": "Phase 4 — nâng cấp lên HI-Large",
+      "commit_liên_quan": "baf7349, a915c6e",
+      "trạng_thái": "Production candidate",
+      "mô_tả": "Viết lại toàn bộ pipeline với Polars + Parquet. Tập dữ liệu tăng từ 1M lên 9.8M rows training. 18 features (thêm window, circular, receiver, percentile). Mô hình ensemble mới: ExtraTrees + CatBoost + HistGBM + IsolationForest → LogisticRegression.",
+
+      "kiến_trúc": {
+        "loại": "5-model Stacking Ensemble",
+        "framework": "Polars, scikit-learn, CatBoost, joblib, SHAP",
+        "pipeline": "CSV → Parquet (DuckDB one-time) → Polars lazy scan → feature engineering → chronological split → train/val/test",
+        "artifact_dir": "erp-psp/ai-engine/models/14m/",
+        "config_file": "config.yaml (model_version: v4.0.0)"
+      },
+
+      "mô_hình_thành_phần": [
+        {
+          "tên": "ExtraTreesClassifier (tầng 1)",
+          "thư_viện": "scikit-learn",
+          "thuật_toán": "Extremely Randomized Trees — splits ngẫu nhiên hoàn toàn, nhanh hơn RandomForest",
+          "hyperparameters": {
+            "n_estimators": 300,
+            "max_depth": null,
+            "min_samples_leaf": 50,
+            "min_samples_split": 100,
+            "max_features": "sqrt",
+            "class_weight": "balanced_subsample",
+            "bootstrap": true,
+            "max_samples": 0.6,
+            "oob_score": true,
+            "n_jobs": -1
+          },
+          "file_artifact": "models/14m/extra_trees_model.joblib",
+          "vai_trò": "Base learner — phát hiện pattern cấu trúc trong feature space"
+        },
+        {
+          "tên": "CatBoostClassifier (tầng 1)",
+          "thư_viện": "CatBoost (Yandex)",
+          "thuật_toán": "Gradient Boosting với Ordered Boosting — tránh target leakage trong boosting",
+          "hyperparameters": {
+            "iterations": 1500,
+            "learning_rate": 0.03,
+            "depth": 8,
+            "loss_function": "Logloss",
+            "eval_metric": "AUC",
+            "early_stopping_rounds": 100,
+            "subsample": 0.8,
+            "border_count": 128,
+            "thread_count": -1,
+            "verbose": 100
+          },
+          "file_artifact": "models/14m/catboost_model.cbm",
+          "vai_trò": "Base learner — mạnh với categorical features và dữ liệu không cân bằng"
+        },
+        {
+          "tên": "HistGradientBoostingClassifier (tầng 1)",
+          "thư_viện": "scikit-learn (sklearn)",
+          "thuật_toán": "Histogram-based Gradient Boosting — tương tự LightGBM, dùng histogram rời rạc cho tốc độ cao",
+          "hyperparameters": {
+            "max_iter": 1000,
+            "learning_rate": 0.03,
+            "max_depth": 8,
+            "min_samples_leaf": 200,
+            "max_bins": 255,
+            "class_weight": "balanced",
+            "n_iter_no_change": 50,
+            "validation_fraction": 0.1,
+            "random_state": 42
+          },
+          "file_artifact": "models/14m/histgb_model.joblib",
+          "vai_trò": "Base learner — nhanh nhất trong 3 base learners, bổ sung diversity"
+        },
+        {
+          "tên": "IsolationForest (anomaly detector)",
+          "thư_viện": "scikit-learn",
+          "thuật_toán": "Isolation Forest — phát hiện anomaly bằng cách isolate điểm dữ liệu bất thường",
+          "hyperparameters": {
+            "n_estimators": 300,
+            "contamination": 0.027,
+            "max_samples": 50000,
+            "n_jobs": -1,
+            "random_state": 42
+          },
+          "file_artifact": "models/14m/anomaly_detector.joblib",
+          "vai_trò": "Unsupervised anomaly signal — bổ sung góc nhìn không giám sát vào meta-model"
+        },
+        {
+          "tên": "LogisticRegression MetaModel (tầng 2 — stacking)",
+          "thư_viện": "scikit-learn",
+          "thuật_toán": "Logistic Regression — học cách kết hợp outputs từ 4 base models",
+          "hyperparameters": {
+            "C": 1.0,
+            "solver": "lbfgs",
+            "max_iter": 1000,
+            "class_weight": "balanced",
+            "random_state": 42
+          },
+          "đầu_vào": "extra_trees_proba + catboost_proba + histgb_proba + anomaly_score",
+          "output": "final_risk_score (0–1)",
+          "file_artifact": "models/14m/meta_model.joblib",
+          "vai_trò": "Stacking meta-learner — tối ưu trọng số kết hợp các base models"
+        }
+      ],
+
+      "feature_engineering": {
+        "thư_viện": "Polars (lazy evaluation, Parquet streaming)",
+        "số_features": 18,
+        "nhóm_features": {
+          "row_level_8": [
+            {"tên": "amount_log_norm", "mô_tả": "log(amount+1) chuẩn hóa theo max của train set"},
+            {"tên": "is_round_number", "mô_tả": "1 nếu amount chia hết cho 1000 hoặc 10000 (structuring signal)"},
+            {"tên": "high_risk_channel", "mô_tả": "1 nếu kênh là Bitcoin hoặc Crypto"},
+            {"tên": "currency_risk", "mô_tả": "1 nếu tiền tệ là Bitcoin/Ethereum/USDT/XMR"},
+            {"tên": "is_cross_border", "mô_tả": "1 nếu from_bank ≠ to_bank"},
+            {"tên": "has_fx_conversion", "mô_tả": "1 nếu |amount_received - amount_paid| > 0.1% amount_paid"},
+            {"tên": "fx_diff_ratio", "mô_tả": "|amount_received - amount_paid| / amount_paid — mức độ FX chênh lệch"},
+            {"tên": "is_high_value", "mô_tả": "1 nếu amount > percentile 95 của train set"}
+          ],
+          "sender_aggregates_train_only_3": [
+            {"tên": "sender_activity", "mô_tả": "log(1 + số giao dịch từ account này trong train)"},
+            {"tên": "sender_avg_log", "mô_tả": "log(1 + avg amount) của sender trong train"},
+            {"tên": "sender_zscore", "mô_tả": "z-score amount so với sender's mean/std trong train, clipped [-10, 10]"}
+          ],
+          "receiver_và_pair_aggregates_2": [
+            {"tên": "receiver_activity", "mô_tả": "log(1 + số giao dịch nhận vào account này trong train)"},
+            {"tên": "bank_pair_freq", "mô_tả": "log(1 + số giao dịch cặp from_bank→to_bank trong train)"}
+          ],
+          "window_features_3": [
+            {"tên": "txn_count_1h", "mô_tả": "số giao dịch của sender trong 1 giờ trước (rolling window)"},
+            {"tên": "txn_count_24h", "mô_tả": "số giao dịch của sender trong 24 giờ trước"},
+            {"tên": "fan_out_ratio", "mô_tả": "unique_recipients_24h / txn_count_24h — phát hiện fan-out pattern"}
+          ],
+          "circular_detection_1": [
+            {"tên": "circular_flag", "mô_tả": "1 nếu tồn tại giao dịch ngược chiều trong 48h (A→B và B→A)"}
+          ],
+          "percentile_1": [
+            {"tên": "amount_percentile_bank", "mô_tả": "PERCENT_RANK của amount trong cùng from_bank"}
+          ]
+        },
+        "anti_leakage_design": {
+          "split_strategy": "Chronological 70/15/15 — split TRƯỚC khi tính aggregates",
+          "train_only_stats": "sender_mean, sender_std, receiver_count, bank_pair_count tính chỉ trên train",
+          "unseen_handling": "COALESCE với global_mean/0 cho sender/receiver chưa thấy trong train",
+          "sender_zscore_fix": "clip(-10, 10) để tránh explosion khi sender_std ≈ 0 trong val/test"
+        }
+      },
+
+      "dataset_training": {
+        "tên": "IBM AML HI-Large",
+        "nguồn": "IBM Transactions for Anti Money Laundering (AML) — Kaggle",
+        "kích_thước_raw": "16GB CSV",
+        "kích_thước_parquet": "3.1GB (ZSTD compression)",
+        "tổng_số_dòng_raw": "~180,000,000",
+        "sau_stratified_sample": "14,000,000",
+        "tỷ_lệ_gian_lận_gốc": "0.126%",
+        "tỷ_lệ_gian_lận_sau_sample": "1.128%",
+        "stratified_sampling": "Giữ toàn bộ fraud + reservoir sample legitimate",
+        "split_train": 9800000,
+        "split_val": 2100000,
+        "split_test": 2100000
+      },
+
+      "hiệu_năng": {
+        "auc_roc": 0.9793,
+        "f1_score": 0.5048,
+        "best_threshold": 0.9403,
+        "recall_fraud": 0.59,
+        "precision_fraud": 0.44,
+        "accuracy": 0.98,
+        "training_time": "~130 phút (8 cores, 16GB RAM)",
+        "leakage_check": "PASS — chronological split, train-only aggregate stats",
+        "catboost_train_val_gap": 0.0080,
+        "histgb_train_val_gap": 0.0093,
+        "nhận_xét": "AUC +18.4% so với v3. F1 +3753%. Không có data leakage."
+      },
+
+      "ưu_điểm": [
+        "18 features đầy đủ (7 features mới so với v3)",
+        "37x dữ liệu training hơn v3",
+        "Stratified sampling giảm class imbalance",
+        "sender_zscore explosion được fix (clip [-10,10])",
+        "AUC 0.9793 vượt target 0.90"
+      ],
+      "nhược_điểm": [
+        "Chưa kết nối vào inference service (service.py vẫn load artifacts/ format cũ)",
+        "Training cần ~130 phút và 16GB RAM",
+        "Best threshold cao (0.9403) → precision thấp (0.44)"
+      ]
+    },
+
+    {
+      "version": "v4.0 — HI-Large DuckDB Pipeline (20M variant)",
+      "thời_điểm": "Phase 4 — variant với nhiều dữ liệu hơn",
+      "commit_liên_quan": "baf7349",
+      "trạng_thái": "Production candidate (tốt nhất hiện tại, đang retrain với sender_zscore fix)",
+      "mô_tả": "Giống v4-14M nhưng sample 20M rows (13.98M train). AUC đạt 0.9909. Lưu ý: bản đầu tiên có bug sender_zscore explosion (val max=282B), đã được fix và đang retrain.",
+
+      "khác_biệt_so_với_v4_14M": {
+        "sample_size": "20,000,000 (thay vì 14,000,000)",
+        "split_train": 13999999,
+        "split_val": 2999999,
+        "split_test": 3000002,
+        "tỷ_lệ_gian_lận_sau_sample": "1.128%",
+        "training_time": "~150 phút"
+      },
+
+      "mô_hình_thành_phần": "Giống v4-14M (cùng hyperparameters, cùng architecture)",
+
+      "hiệu_năng": {
+        "auc_roc": 0.9909,
+        "f1_score": 0.534,
+        "best_threshold": 0.9546,
+        "recall_fraud": 0.77,
+        "precision_fraud": 0.41,
+        "accuracy": 0.98,
+        "training_time": "~150 phút",
+        "leakage_check": "PASS",
+        "catboost_train_val_gap": 0.008,
+        "histgb_train_val_gap": 0.009,
+        "nhận_xét": "AUC +19.8% so với v3. F1 +3976%. Recall fraud cao nhất (0.77) — bắt được nhiều gian lận hơn."
+      },
+
+      "bug_đã_fix": {
+        "tên": "sender_zscore explosion",
+        "mô_tả": "Sender chưa thấy trong train có _sender_std ≈ 0 → zscore lên tới 282,547,912,704 trong val",
+        "phát_hiện": "Distribution check: val mean=232,735 vs train mean≈0",
+        "fix": ".clip(-10.0, 10.0) trong prepare_ibm_dataset.py",
+        "commit_fix": "a915c6e",
+        "kết_luận": "KHÔNG phải overfitting — train-val gap 0.008 < 0.02 threshold, là data quality bug"
+      },
+
+      "ưu_điểm": [
+        "AUC cao nhất (0.9909)",
+        "Recall fraud 0.77 — bắt được nhiều gian lận thực tế",
+        "Nhiều dữ liệu training nhất (14M rows)"
+      ],
+      "nhược_điểm": [
+        "Training lâu nhất (~150 phút)",
+        "Đang retrain sau khi fix sender_zscore bug",
+        "Chưa kết nối vào inference service"
+      ]
+    }
+  ],
+
+  "tóm_tắt_so_sánh": {
+    "bảng": [
+      {
+        "version": "v1.0 Rule-based",
+        "dataset": "N/A",
+        "n_features": 0,
+        "auc_roc": "N/A",
+        "f1_score": "N/A",
+        "latency": "<1ms",
+        "trạng_thái": "Fallback"
+      },
+      {
+        "version": "v2.0 Stacking (leaky)",
+        "dataset": "HI-Small 1M",
+        "n_features": 11,
+        "auc_roc": "~0.82",
+        "f1_score": "~0.01",
+        "latency": "<50ms",
+        "trạng_thái": "Deprecated"
+      },
+      {
+        "version": "v3.0 No-Leakage",
+        "dataset": "HI-Small 1M",
+        "n_features": 11,
+        "auc_roc": 0.8274,
+        "f1_score": 0.0131,
+        "latency": "<50ms",
+        "trạng_thái": "Baseline"
+      },
+      {
+        "version": "v4.0 HI-Large 14M",
+        "dataset": "HI-Large 9.8M train",
+        "n_features": 18,
+        "auc_roc": 0.9793,
+        "f1_score": 0.5048,
+        "latency": "<200ms",
+        "trạng_thái": "Production candidate"
+      },
+      {
+        "version": "v4.0 HI-Large 20M",
+        "dataset": "HI-Large 14M train",
+        "n_features": 18,
+        "auc_roc": 0.9909,
+        "f1_score": 0.534,
+        "latency": "<200ms",
+        "trạng_thái": "Best (đang retrain)"
+      }
+    ],
+    "cải_thiện_v3_đến_v4_20M": {
+      "auc_roc": "+19.8% (0.8274 → 0.9909)",
+      "f1_score": "+3976% (0.0131 → 0.534)",
+      "recall_fraud": "N/A → 0.77",
+      "dữ_liệu_training": "14x nhiều hơn (1M → 14M rows)"
+    }
+  },
+
+  "công_nghệ_sử_dụng": {
+    "ngôn_ngữ": "Python 3.11+",
+    "data_processing": ["Polars (lazy evaluation, Parquet streaming)", "DuckDB (CSV→Parquet conversion, SQL analytics)"],
+    "ml_frameworks": ["scikit-learn 1.4+", "CatBoost 1.2+", "LightGBM 4.x", "PyOD (ECOD)"],
+    "xai": ["SHAP (TreeExplainer — cho LightGBM và CatBoost)"],
+    "serialization": ["joblib (.joblib)", "CatBoost native (.cbm)", "Polars Parquet (ZSTD)"],
+    "inference_service": ["FastAPI", "Pydantic v2", "httpx (async HTTP client)"],
+    "database": ["DuckDB (local analytics)", "PostgreSQL (production via SQLAlchemy)"],
+    "monitoring": ["audit_service (mọi scoring đều được log)", "RiskAlertEvent (publish khi score > 0.6)"]
+  },
+
+  "kiến_trúc_tích_hợp": {
+    "mô_tả": "AI Engine chạy như microservice riêng, backend gọi qua HTTP",
+    "flow_giao_dịch": [
+      "1. Giao dịch tạo trong transactions table",
+      "2. Backend gọi POST /predict với transaction data",
+      "3. AI Engine tính 18 features → chạy ensemble → trả về risk_score + risk_level + XAI",
+      "4. Backend lưu vào risk_scores + xai_explanations table",
+      "5. Cập nhật transactions.risk_score, risk_status, sla_deadline",
+      "6. Nếu score > 0.6 → publish RiskAlertEvent (WebSocket/realtime)"
+    ],
+    "fallback": "Nếu AI Engine down → rule-based scoring tự động (v1.0)",
+    "sla_theo_risk_level": {
+      "CRITICAL": "1 giờ",
+      "HIGH": "4 giờ",
+      "MEDIUM": "24 giờ",
+      "LOW": "72 giờ"
+    },
+    "gap_hiện_tại": "Model v4 (models/14m/*.joblib) chưa được kết nối vào service.py (đang dùng artifacts/*.pkl format cũ)"
+  }
+}
