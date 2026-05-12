@@ -4,7 +4,11 @@ from fastapi import FastAPI
 from pydantic import BaseModel
 
 from src.feature_engineering import build_transaction_features
-from src.models.stacking_ensemble import StackingEnsemble
+
+try:
+    from src.models.stacking_ensemble import StackingEnsemble
+except Exception:
+    StackingEnsemble = None
 
 
 class RiskRequest(BaseModel):
@@ -15,7 +19,7 @@ class RiskRequest(BaseModel):
 
 
 app = FastAPI(title="ERP PSP AI Engine", version="0.1.0")
-ensemble: StackingEnsemble | None = None
+ensemble = None
 logger = logging.getLogger(__name__)
 
 # Currencies that carry additional AML/regulatory risk
@@ -41,6 +45,10 @@ def _risk_level(score: float) -> str:
 @app.on_event("startup")
 async def load_ensemble() -> None:
     global ensemble
+    if StackingEnsemble is None:
+        ensemble = None
+        logger.warning("AI engine: StackingEnsemble unavailable (missing deps), using heuristic fallback")
+        return
     try:
         ensemble = StackingEnsemble()
         logger.info("AI engine loaded hybrid ensemble artifacts")

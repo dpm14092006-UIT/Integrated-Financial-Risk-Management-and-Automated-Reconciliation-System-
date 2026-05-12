@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { z } from "zod";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -190,7 +190,7 @@ export default function LoginPage() {
         <div style={{ position: "absolute", right: -120, top: -120, width: 480, height: 480, borderRadius: "50%", background: "radial-gradient(circle, rgba(30,144,255,.16) 0%, rgba(30,144,255,0) 60%)", pointerEvents: "none" }} />
 
         <div style={{ position: "relative" }}>
-          <div className="tiny" style={{ color: "var(--dk-text2)" }}>HÔM NAY · {new Date().toLocaleDateString("vi-VN")}</div>
+          <div className="tiny" style={{ color: "var(--dk-text2)" }}>HÔM NAY · <ClientDate /></div>
           <div style={{ fontFamily: "var(--display)", fontSize: 34, fontWeight: 600, color: "var(--dk-text0)", lineHeight: 1.1, marginTop: 12, letterSpacing: "-.015em", maxWidth: 520 }}>
             Khớp <span style={{ color: "var(--dk-teal)" }}>96.5%</span> giao dịch tự động.
             Còn <span style={{ color: "#f5a623" }}>30 mục</span> chờ kế toán xử lý.
@@ -261,4 +261,10 @@ function StatusDot({ label }: { label: string }) {
       {label}
     </span>
   );
+}
+
+function ClientDate() {
+  const [d, setD] = useState("");
+  useEffect(() => { setD(new Date().toLocaleDateString("vi-VN")); }, []);
+  return <>{d}</>;
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 
@@ -69,16 +69,10 @@ export default function WorklistPage() {
     () => filtered.filter((item) => selectedIds.has(item.id)),
     [filtered, selectedIds]
   );
-  const unmatchedTotal = useMemo(
-    () =>
-      filtered
-        .filter((item) => item.match_type === "UNMATCHED")
-        .reduce((sum, item) => sum + itemAmount(item), 0),
-    [filtered]
-  );
 
   function itemAmount(item: ReconciliationItem) {
-    return safeAmount(item.amount);
+    const amount = Number(item.amount ?? 0);
+    return Number.isFinite(amount) ? amount : 0;
   }
 
   function formatAmt(item: ReconciliationItem) {
@@ -174,12 +168,12 @@ export default function WorklistPage() {
           </div>
         ))}
         <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 8, padding: "0 18px", fontSize: 9.5, color: "var(--t3)", letterSpacing: ".05em" }}>
-          CHU KỲ <b style={{ color: "var(--t1)", marginLeft: 4 }}>{new Date().toLocaleDateString("vi-VN")} · 06:00</b>
+          CHU KỲ <b style={{ color: "var(--t1)", marginLeft: 4 }}><ClientDate /> · 06:00</b>
         </div>
       </div>
 
       {/* body */}
-      <div className="worklist-body">
+      <div style={{ flex: 1, overflow: "auto", padding: 14, display: "flex", flexDirection: "column", gap: 12 }}>
 
         {/* filter bar */}
         <div className="pn" style={{ flexShrink: 0 }}>
@@ -350,7 +344,7 @@ export default function WorklistPage() {
             <span style={{ marginLeft: "auto" }}>
               Tổng giá trị unmatched:{" "}
               <b style={{ color: "var(--t0)", fontVariantNumeric: "tabular-nums" }}>
-                {formatVND(unmatchedTotal)}
+                {formatVND(filtered.filter((f) => f.match_type === "UNMATCHED").reduce((s, f) => s + itemAmount(f), 0))}
               </b>
             </span>
           </div>
@@ -414,11 +408,6 @@ function SugCard({ txnRef, suggest, why, conf }: { txnRef: string; suggest: stri
   );
 }
 
-function safeAmount(value: ReconciliationItem["amount"]) {
-  const amount = Number(value ?? 0);
-  return Number.isFinite(amount) ? amount : 0;
-}
-
 function RunEngineButton() {
   const [busy, setBusy] = useState(false);
   const run = async () => {
@@ -441,4 +430,10 @@ function RunEngineButton() {
       {busy ? "Đang chạy..." : "Run engine"}
     </button>
   );
+}
+
+function ClientDate() {
+  const [d, setD] = useState("");
+  useEffect(() => { setD(new Date().toLocaleDateString("vi-VN")); }, []);
+  return <>{d}</>;
 }

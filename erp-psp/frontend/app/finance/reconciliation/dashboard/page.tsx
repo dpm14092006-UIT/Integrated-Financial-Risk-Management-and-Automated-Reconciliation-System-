@@ -1,7 +1,7 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { reconciliationService } from "../../../../lib/services";
 import { formatVND } from "../../../../lib/formatters";
@@ -22,7 +22,8 @@ export default function ReconDashboardPage() {
     return { m, p, u, total, rate };
   }, [allItems]);
 
-  const today = new Date().toLocaleDateString("vi-VN", { day: "2-digit", month: "2-digit", year: "numeric" });
+  const [today, setToday] = useState("");
+  useEffect(() => { setToday(new Date().toLocaleDateString("vi-VN", { day: "2-digit", month: "2-digit", year: "numeric" })); }, []);
 
   return (
     <>
