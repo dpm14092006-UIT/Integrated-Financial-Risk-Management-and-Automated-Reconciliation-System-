@@ -2,12 +2,16 @@
 
 import { useEffect } from "react";
 import { toast } from "sonner";
+import { usePathname } from "next/navigation";
 
 import { formatVND } from "../lib/formatters";
 import { useNotificationStore } from "../store/notifications";
+import { useAuthStore } from "../store/auth";
 import { JournalPostedEvent, ReconciliationEvent, RiskAlertEvent, useRealtimeStore } from "../store/realtime";
 
 export function useEventStream() {
+  const pathname = usePathname();
+  const user = useAuthStore((s) => s.user);
   const addNotification = useNotificationStore((s) => s.add);
   const updateRealtime = useRealtimeStore((s) => s.update);
   const pushRiskAlert = useRealtimeStore((s) => s.pushRiskAlert);
@@ -16,6 +20,16 @@ export function useEventStream() {
   const setSseConnected = useRealtimeStore((s) => s.setSseConnected);
 
   useEffect(() => {
+    const shouldConnect =
+      Boolean(user) &&
+      pathname !== "/auth" &&
+      (pathname.startsWith("/finance/reconciliation") || pathname.startsWith("/executive"));
+
+    if (!shouldConnect) {
+      setSseConnected(false);
+      return;
+    }
+
     let isClosed = false;
     let retryTimer: number | undefined;
     let es: EventSource | undefined;
@@ -56,7 +70,7 @@ export function useEventStream() {
         setSseConnected(false);
         es?.close();
         if (!isClosed) {
-          retryTimer = window.setTimeout(connect, 5000);
+          retryTimer = window.setTimeout(connect, 15000);
         }
       };
     };
@@ -70,5 +84,5 @@ export function useEventStream() {
         window.clearTimeout(retryTimer);
       }
     };
-  }, [addNotification, updateRealtime, pushRiskAlert, applyReconciliationEvent, applyJournalEvent, setSseConnected]);
+  }, [addNotification, updateRealtime, pushRiskAlert, applyReconciliationEvent, applyJournalEvent, pathname, setSseConnected, user]);
 }

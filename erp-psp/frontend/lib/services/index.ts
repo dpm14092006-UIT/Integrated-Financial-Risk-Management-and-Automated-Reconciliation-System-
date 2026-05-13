@@ -37,7 +37,14 @@ export type { Invoice, InvoiceCreate, AgingReport } from "./ARService";
 export type { Bill, BillCreate, PaymentForecast } from "./APService";
 
 export const queryClient = new QueryClient({
-  defaultOptions: { queries: { staleTime: 30_000, retry: 1 } },
+  defaultOptions: {
+    queries: {
+      staleTime: 60_000,
+      retry: 1,
+      refetchOnWindowFocus: false,
+      refetchOnReconnect: false,
+    },
+  },
 });
 
 export const authService = new AuthService();

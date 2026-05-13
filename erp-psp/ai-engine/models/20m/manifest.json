@@ -1,0 +1,35 @@
+{
+  "model_version": "ibm-v4.0",
+  "features": [
+    "amount_log_norm",
+    "is_round_number",
+    "high_risk_channel",
+    "currency_risk",
+    "is_cross_border",
+    "has_fx_conversion",
+    "fx_diff_ratio",
+    "is_high_value",
+    "sender_activity",
+    "sender_avg_log",
+    "sender_zscore",
+    "receiver_activity",
+    "bank_pair_freq",
+    "txn_count_1h",
+    "txn_count_24h",
+    "fan_out_ratio",
+    "circular_flag",
+    "amount_percentile_bank"
+  ],
+  "n_features": 18,
+  "auc_roc": 0.9908,
+  "f1_score": 0.5297,
+  "best_threshold": 0.9537,
+  "base_models": [
+    "extra_trees",
+    "catboost",
+    "histgb",
+    "anomaly"
+  ],
+  "trained_on": "IBM AML HI-Large (v4, Polars Parquet pipeline)",
+  "leakage_check": "PASS - chronological split, train-only aggregate stats"
+}

@@ -1,0 +1,26 @@
+{
+  "v1_baseline": {
+    "version": "v1.0.0",
+    "dataset": "IBM AML HI-Small",
+    "auc_roc": 0.8274,
+    "f1_score": 0.0131
+  },
+  "v4_new": {
+    "version": "v4.0.0",
+    "dataset": "IBM AML HI-Large",
+    "auc_roc": 0.9692,
+    "f1_score": 0.4371
+  },
+  "improvement": {
+    "auc_absolute": 0.1418,
+    "f1_absolute": 0.424,
+    "auc_percent": 17.14,
+    "f1_percent": 3236.64
+  },
+  "changes": [
+    "Dataset: 453MB -> 17GB source converted to Parquet",
+    "Features: 11 -> 18",
+    "Pipeline: Polars + Parquet",
+    "Anti-leakage: chronological split first, train-only aggregate stats"
+  ]
+}

@@ -1,6 +1,6 @@
 "use client";
 
-// Legacy shim — kept for hooks/stores that imported `api`/`queryClient` directly.
+// Legacy shim - kept for hooks/stores that imported `api`/`queryClient` directly.
 // New code should import from `lib/services` instead.
 
 import axios from "axios";

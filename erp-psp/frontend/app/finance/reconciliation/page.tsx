@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 
 import {
   useImportStatement,
@@ -24,11 +24,19 @@ const TABS: { key: Tab; label: string; bdClass?: string }[] = [
 
 export default function WorklistPage() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const [activeTab, setActiveTab] = useState<Tab>("UNMATCHED");
   const [search, setSearch] = useState("");
   const [bankFilter, setBankFilter] = useState("Tất cả · 3");
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [matchingId, setMatchingId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const tab = searchParams.get("tab");
+    if (tab === "PARTIAL") setActiveTab("PARTIAL");
+    else if (tab === "MATCHED") setActiveTab("MATCHED");
+    else setActiveTab("UNMATCHED");
+  }, [searchParams]);
 
   const { data: items = [], isLoading, isError } = useReconciliationItems(activeTab === "REJECTED" ? "UNMATCHED" : activeTab);
   const resolveItem = useResolveItem();
@@ -159,7 +167,10 @@ export default function WorklistPage() {
           <div
             key={tab.key}
             className={"tab" + (activeTab === tab.key ? " on" : "")}
-            onClick={() => setActiveTab(tab.key)}
+            onClick={() => {
+              setActiveTab(tab.key);
+              router.replace(tab.key === "UNMATCHED" ? "/finance/reconciliation" : `/finance/reconciliation?tab=${tab.key}`);
+            }}
           >
             {tab.label}
             <span className={"ct" + (tab.bdClass ? " " + tab.bdClass : "")}>
