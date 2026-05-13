@@ -78,12 +78,13 @@ function getActiveKey(pathname: string, tab: string | null): string {
   if (pathname.startsWith("/finance/master-data")) {
     if (tab === "accounts") return "coa";
     if (tab === "fixed-assets") return "fa";
+    if (tab === "fx") return "fx";
     if (tab === "users") return "users";
     return "master";
   }
   if (pathname.startsWith("/finance/ar")) return "ar";
   if (pathname.startsWith("/finance/ap")) return "ap";
-  if (pathname.startsWith("/finance/cash")) return "treasury";
+  if (pathname.startsWith("/finance/cash") || pathname.startsWith("/executive/liquidity")) return "treasury";
   if (pathname.startsWith("/finance/fx")) return "fx";
   if (pathname === "/finance/reconciliation") {
     if (tab === "PARTIAL") return "partial";
@@ -115,6 +116,7 @@ function getCrumb(pathname: string, tab: string | null): string[] {
   if (pathname.startsWith("/finance/master-data")) {
     if (tab === "accounts") return ["Sổ cái", "Cây tài khoản"];
     if (tab === "fixed-assets") return ["Sổ cái", "Tài sản cố định"];
+    if (tab === "fx") return ["Ngân quỹ", "Tỉ giá FX"];
     if (tab === "users") return ["Cấu hình", "Người dùng & RBAC"];
     return ["Hệ thống", "Master data"];
   }
