@@ -1,8 +1,9 @@
 "use client";
 
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
+
 import { reconciliationService } from "../../lib/services";
 import { useAuthStore } from "../../store/auth";
 
@@ -12,7 +13,7 @@ const NAV = [
     items: [
       { k: "dashboard", ic: "◐", label: "Tổng quan", href: "/finance/reconciliation/dashboard" },
       { k: "worklist", ic: "⊟", label: "Worklist", href: "/finance/reconciliation", bdg: "7", bd: "red" },
-      { k: "partial", ic: "≈", label: "Khớp một phần", href: "/finance/reconciliation?tab=PARTIAL", bdg: "23", bd: "warn" },
+      { k: "partial", ic: "≈", label: "Khớp 1 phần", href: "/finance/reconciliation?tab=PARTIAL", bdg: "23", bd: "warn" },
       { k: "matched", ic: "✓", label: "Đã khớp", href: "/finance/reconciliation?tab=MATCHED", bdg: "847", bd: "ok" },
       { k: "manual", ic: "⇄", label: "Khớp thủ công", href: "/finance/reconciliation/manual-match" },
     ],
@@ -22,7 +23,7 @@ const NAV = [
     items: [
       { k: "gl", ic: "☰", label: "Bút toán", href: "/finance/dashboard" },
       { k: "coa", ic: "⛯", label: "Cây tài khoản", href: "/finance/master-data?tab=accounts" },
-      { k: "periods", ic: "⊞", label: "Kỳ kế toán", href: "/finance/dashboard?tab=fiscal-periods", bdg: "01/26", bd: "info" },
+      { k: "periods", ic: "⊾", label: "Kỳ kế toán", href: "/finance/dashboard?tab=fiscal-periods", bdg: "01/26", bd: "info" },
       { k: "fa", ic: "⛁", label: "Tài sản cố định", href: "/finance/master-data?tab=fixed-assets" },
     ],
   },
@@ -61,32 +62,63 @@ const NAV = [
   },
 ];
 
-function getActiveKey(pathname: string): string {
+function getActiveKey(pathname: string, tab: string | null): string {
   if (pathname === "/finance/reconciliation/dashboard") return "dashboard";
   if (pathname === "/finance/reconciliation/import") return "import";
   if (pathname === "/finance/reconciliation/manual-match") return "manual";
   if (pathname === "/finance/reconciliation/rules") return "rules";
   if (pathname === "/finance/reconciliation/runs") return "runs";
   if (pathname === "/finance/reconciliation/audit") return "audit";
-  if (pathname.startsWith("/finance/dashboard")) return "gl";
-  if (pathname.startsWith("/finance/master-data")) return "master";
+  if (pathname.startsWith("/finance/dashboard")) {
+    if (tab === "fiscal-periods") return "periods";
+    if (tab === "reports") return "reports";
+    if (tab === "tax") return "tax";
+    return "gl";
+  }
+  if (pathname.startsWith("/finance/master-data")) {
+    if (tab === "accounts") return "coa";
+    if (tab === "fixed-assets") return "fa";
+    if (tab === "fx") return "fx";
+    if (tab === "users") return "users";
+    return "master";
+  }
   if (pathname.startsWith("/finance/ar")) return "ar";
   if (pathname.startsWith("/finance/ap")) return "ap";
   if (pathname.startsWith("/executive/liquidity")) return "treasury";
-  if (pathname === "/finance/reconciliation" || pathname.startsWith("/finance/reconciliation/")) return "worklist";
+  if (pathname === "/finance/reconciliation") {
+    if (tab === "PARTIAL") return "partial";
+    if (tab === "MATCHED") return "matched";
+    return "worklist";
+  }
+  if (pathname.startsWith("/finance/reconciliation/")) return "worklist";
   return "dashboard";
 }
 
-function getCrumb(pathname: string): string[] {
+function getCrumb(pathname: string, tab: string | null): string[] {
   if (pathname === "/finance/reconciliation/dashboard") return ["Đối soát", "Tổng quan"];
-  if (pathname === "/finance/reconciliation") return ["Đối soát", "Worklist"];
+  if (pathname === "/finance/reconciliation") {
+    if (tab === "PARTIAL") return ["Đối soát", "Khớp 1 phần"];
+    if (tab === "MATCHED") return ["Đối soát", "Đã khớp"];
+    return ["Đối soát", "Worklist"];
+  }
   if (pathname === "/finance/reconciliation/import") return ["Nhập liệu", "Import sao kê"];
   if (pathname === "/finance/reconciliation/manual-match") return ["Đối soát", "Khớp thủ công"];
   if (pathname === "/finance/reconciliation/rules") return ["Nhập liệu", "Bộ luật khớp"];
   if (pathname === "/finance/reconciliation/runs") return ["Lịch sử", "Phiên chạy"];
   if (pathname === "/finance/reconciliation/audit") return ["Lịch sử", "Nhật ký kiểm toán"];
-  if (pathname.startsWith("/finance/dashboard")) return ["Sổ cái", "Bút toán", "Kỳ hiện tại"];
-  if (pathname.startsWith("/finance/master-data")) return ["Hệ thống", "Master data"];
+  if (pathname.startsWith("/finance/dashboard")) {
+    if (tab === "fiscal-periods") return ["Sổ cái", "Kỳ kế toán"];
+    if (tab === "reports") return ["Báo cáo", "Báo cáo tài chính"];
+    if (tab === "tax") return ["Báo cáo", "Thuế GTGT & TNDN"];
+    return ["Sổ cái", "Bút toán"];
+  }
+  if (pathname.startsWith("/finance/master-data")) {
+    if (tab === "accounts") return ["Sổ cái", "Cây tài khoản"];
+    if (tab === "fixed-assets") return ["Sổ cái", "Tài sản cố định"];
+    if (tab === "fx") return ["Ngân quỹ", "Tỉ giá FX"];
+    if (tab === "users") return ["Cấu hình", "Người dùng & RBAC"];
+    return ["Hệ thống", "Master data"];
+  }
   if (pathname.startsWith("/finance/ar")) return ["AR · AP", "Phải thu", "Aging"];
   if (pathname.startsWith("/finance/ap")) return ["AR · AP", "Phải trả", "Payment forecast"];
   return ["Workspace"];
@@ -97,7 +129,17 @@ function Brand() {
     <div className="brand">
       <div className="brand-mark">S</div>
       <span>Sentinel</span>
-      <span style={{ fontFamily: "var(--mono)", fontWeight: 500, fontSize: 10, letterSpacing: ".16em", color: "var(--t3)", marginLeft: 4, fontStyle: "normal" }}>
+      <span
+        style={{
+          fontFamily: "var(--mono)",
+          fontWeight: 500,
+          fontSize: 10,
+          letterSpacing: ".16em",
+          color: "var(--t3)",
+          marginLeft: 4,
+          fontStyle: "normal",
+        }}
+      >
         · LEDGER X
       </span>
     </div>
@@ -109,7 +151,9 @@ function TopBar({ crumb }: { crumb?: string[] }) {
   const logout = useAuthStore((s) => s.logout);
   const user = useAuthStore((s) => s.user);
   const now = new Date();
-  const timeStr = now.toLocaleString("vi-VN", { day: "2-digit", month: "2-digit", year: "2-digit", hour: "2-digit", minute: "2-digit" }).replace(",", " ·");
+  const timeStr = now
+    .toLocaleString("vi-VN", { day: "2-digit", month: "2-digit", year: "2-digit", hour: "2-digit", minute: "2-digit" })
+    .replace(",", " ·");
 
   const handleLogout = async () => {
     await logout();
@@ -138,23 +182,43 @@ function TopBar({ crumb }: { crumb?: string[] }) {
       )}
       <div className="tb-right">
         <div className="tb-search-wrap">
-          <input className="tb-search" placeholder="Tìm txn_ref, INV, MERCHANT…" />
+          <input className="tb-search" placeholder="Tìm txn_ref, INV, MERCHANT..." />
         </div>
         <span className="tb-time">{timeStr} ICT</span>
         <button className="tb-iconbtn" title="Trợ giúp">?</button>
         <button className="tb-iconbtn" title="Notifications">
           ⌬<span className="nb-dot" />
         </button>
-        <div style={{ display: "flex", alignItems: "center", gap: 9, paddingLeft: 6, borderLeft: "1px solid var(--border)", minWidth: 0 }}>
-          <div className="tb-avatar" title={user?.email ?? ""}>{initials}</div>
-          <div style={{ lineHeight: 1.15, minWidth: 0, cursor: "pointer" }}
-          onClick={handleLogout}
-          title="Đăng xuất"
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 9,
+            paddingLeft: 6,
+            borderLeft: "1px solid var(--border)",
+            minWidth: 0,
+          }}
         >
-            <div style={{ fontSize: 11.5, color: "var(--t0)", fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", maxWidth: 150 }}>
-              {user?.email?.split("@")[0] ?? "Nguyễn Thảo"}
+          <div className="tb-avatar" title={user?.email ?? ""}>
+            {initials}
+          </div>
+          <div style={{ lineHeight: 1.15, minWidth: 0, cursor: "pointer" }} onClick={handleLogout} title="Đăng xuất">
+            <div
+              style={{
+                fontSize: 11.5,
+                color: "var(--t0)",
+                fontWeight: 600,
+                whiteSpace: "nowrap",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                maxWidth: 150,
+              }}
+            >
+              {user?.email?.split("@")[0] ?? "Người dùng"}
             </div>
-            <div style={{ fontSize: 9.5, color: "var(--t3)", fontWeight: 500, letterSpacing: ".02em" }}>Kế toán trưởng</div>
+            <div style={{ fontSize: 9.5, color: "var(--t3)", fontWeight: 500, letterSpacing: ".02em" }}>
+              Kế toán trưởng
+            </div>
           </div>
         </div>
       </div>
@@ -173,22 +237,18 @@ function Sidebar({ active }: { active: string }) {
 
   return (
     <div className="sb">
-      {NAV.map((g) => (
-        <div className="sb-grp" key={g.grp}>
-          <div className="sb-lbl">{g.grp}</div>
-            <div style={{ display: "flex", flexDirection: "column", gap: 1 }}>
-            {g.items.map((it) => {
-              const badge = it.k === "worklist" ? (worklistCount > 0 ? String(worklistCount) : undefined) : it.bdg;
+      {NAV.map((group) => (
+        <div className="sb-grp" key={group.grp}>
+          <div className="sb-lbl">{group.grp}</div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 1 }}>
+            {group.items.map((item) => {
+              const badge = item.k === "worklist" ? (worklistCount > 0 ? String(worklistCount) : undefined) : item.bdg;
               return (
-                <Link
-                  key={it.k}
-                  href={it.href}
-                  className={"sb-item" + (active === it.k ? " on" : "")}
-                >
-                  <span className="sb-ico">{it.ic}</span>
-                  <span>{it.label}</span>
+                <Link key={item.k} href={item.href} className={"sb-item" + (active === item.k ? " on" : "")}>
+                  <span className="sb-ico">{item.ic}</span>
+                  <span>{item.label}</span>
                   {badge && (
-                    <span className={"sb-bdg" + (it.bd === "warn" ? " warn" : it.bd === "ok" ? " ok" : it.bd === "info" ? " info" : "")}>
+                    <span className={"sb-bdg" + (item.bd === "warn" ? " warn" : item.bd === "ok" ? " ok" : item.bd === "info" ? " info" : "")}>
                       {badge}
                     </span>
                   )}
@@ -224,8 +284,10 @@ export function ReconShell({
   crumb?: string[];
 }) {
   const pathname = usePathname();
-  const active = getActiveKey(pathname);
-  const crumb = crumbOverride ?? getCrumb(pathname);
+  const searchParams = useSearchParams();
+  const tab = searchParams.get("tab");
+  const active = getActiveKey(pathname, tab);
+  const crumb = crumbOverride ?? getCrumb(pathname, tab);
 
   return (
     <div className="scr" style={{ height: "100vh" }}>

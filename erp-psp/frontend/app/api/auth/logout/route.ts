@@ -1,8 +1,9 @@
-import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 
 export async function POST() {
-  cookies().set({
+  const response = NextResponse.json({ status: "ok" });
+
+  response.cookies.set({
     name: "psp_token",
     value: "",
     httpOnly: true,
@@ -11,5 +12,6 @@ export async function POST() {
     maxAge: 0,
     path: "/",
   });
-  return NextResponse.json({ status: "ok" });
+
+  return response;
 }
