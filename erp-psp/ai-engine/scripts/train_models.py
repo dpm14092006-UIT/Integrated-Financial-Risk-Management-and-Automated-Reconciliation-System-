@@ -17,6 +17,7 @@ import json
 import sys
 import time
 from pathlib import Path
+from typing import Optional, Tuple
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
@@ -65,7 +66,7 @@ def checkpoint_path(name: str) -> Path:
     return CHECKPOINT_DIR / f"{name}.joblib"
 
 
-def save_checkpoint(model, name: str, enabled: bool) -> None:
+def save_checkpoint(model: object, name: str, enabled: bool) -> None:
     if not enabled:
         return
     import joblib
@@ -75,7 +76,7 @@ def save_checkpoint(model, name: str, enabled: bool) -> None:
     print(f"  Checkpoint saved -> {checkpoint_path(name)}")
 
 
-def load_checkpoint(name: str, enabled: bool):
+def load_checkpoint(name: str, enabled: bool) -> Optional[object]:
     if not enabled:
         return None
     path = checkpoint_path(name)
@@ -87,7 +88,7 @@ def load_checkpoint(name: str, enabled: bool):
     return joblib.load(path)
 
 
-def _load_splits(data_dir: Path):
+def _load_splits(data_dir: Path) -> Tuple[object, object, object, object, object, object]:
     import numpy as np
     import polars as pl
 
@@ -129,7 +130,7 @@ def train_extra_trees(
     fast: bool,
     n_jobs: int,
     checkpoint: bool,
-):
+) -> object:
     print("\n[1/5] Training ExtraTreesClassifier...")
     cached = load_checkpoint("extra_trees", checkpoint)
     if cached is not None:
@@ -171,7 +172,14 @@ def train_extra_trees(
     return model
 
 
-def train_catboost(X_train, y_train, X_val, y_val, fast: bool, checkpoint: bool):
+def train_catboost(
+    X_train,
+    y_train,
+    X_val,
+    y_val,
+    fast: bool,
+    checkpoint: bool,
+) -> Optional[object]:
     print("\n[2/5] Training CatBoostClassifier...")
     cached = load_checkpoint("catboost", checkpoint)
     if cached is not None:
@@ -186,8 +194,8 @@ def train_catboost(X_train, y_train, X_val, y_val, fast: bool, checkpoint: bool)
     from sklearn.metrics import roc_auc_score
 
     params = {
-        "iterations": 200 if fast else 1500,
-        "learning_rate": 0.05 if fast else 0.03,
+        "iterations": 200 if fast else 2000,
+        "learning_rate": 0.05 if fast else 0.02,
         "depth": 5 if fast else 8,
         "auto_class_weights": "Balanced",
         "eval_metric": "AUC",
@@ -218,7 +226,14 @@ def train_catboost(X_train, y_train, X_val, y_val, fast: bool, checkpoint: bool)
     return model
 
 
-def train_histgb(X_train, y_train, X_val, y_val, fast: bool, checkpoint: bool):
+def train_histgb(
+    X_train,
+    y_train,
+    X_val,
+    y_val,
+    fast: bool,
+    checkpoint: bool,
+) -> object:
     print("\n[3/5] Training HistGradientBoostingClassifier...")
     cached = load_checkpoint("histgb", checkpoint)
     if cached is not None:
@@ -230,10 +245,10 @@ def train_histgb(X_train, y_train, X_val, y_val, fast: bool, checkpoint: bool):
     from sklearn.utils.class_weight import compute_sample_weight
 
     model = HistGradientBoostingClassifier(
-        max_iter=200 if fast else 1000,
-        learning_rate=0.05 if fast else 0.03,
+        max_iter=200 if fast else 1500,
+        learning_rate=0.05 if fast else 0.02,
         max_depth=6 if fast else 8,
-        min_samples_leaf=50 if fast else 200,
+        min_samples_leaf=50 if fast else 500,
         max_bins=255,
         l2_regularization=1.0,
         random_state=42,
@@ -260,7 +275,12 @@ def train_histgb(X_train, y_train, X_val, y_val, fast: bool, checkpoint: bool):
     return model
 
 
-def train_anomaly(X_train, fast: bool, n_jobs: int, checkpoint: bool):
+def train_anomaly(
+    X_train,
+    fast: bool,
+    n_jobs: int,
+    checkpoint: bool,
+) -> object:
     print("\n[4/5] Training IsolationForest...")
     cached = load_checkpoint("anomaly", checkpoint)
     if cached is not None:
@@ -271,7 +291,7 @@ def train_anomaly(X_train, fast: bool, n_jobs: int, checkpoint: bool):
 
     model = IsolationForest(
         n_estimators=50 if fast else 300,
-        contamination="auto",
+        contamination="auto" if fast else 0.027,
         max_samples=min(10_000 if fast else 50_000, len(X_train)),
         random_state=42,
         n_jobs=n_jobs,
@@ -297,12 +317,17 @@ def train_meta(
     y_val,
     X_test,
     y_test,
-):
+) -> Optional[object]:
     print("\n[5/5] Training MetaModel (LogisticRegression stacking)...")
     import joblib
     import numpy as np
     from sklearn.linear_model import LogisticRegression
-    from sklearn.metrics import classification_report, f1_score, precision_recall_curve, roc_auc_score
+    from sklearn.metrics import (
+        classification_report,
+        f1_score,
+        precision_recall_curve,
+        roc_auc_score,
+    )
     from sklearn.preprocessing import StandardScaler
 
     meta_feats_val = []
@@ -341,7 +366,7 @@ def train_meta(
 
     meta = LogisticRegression(
         class_weight="balanced",
-        C=0.1,
+        C=0.5,
         random_state=42,
         max_iter=2000,
         solver="lbfgs",
@@ -371,6 +396,20 @@ def train_meta(
     joblib.dump(bundle, path)
     print(f"  Saved -> {path}")
 
+    ensemble_path = MODELS_DIR / "ensemble.joblib"
+    joblib.dump(
+        {
+            "extra_trees": et_model,
+            "catboost": catboost_model,
+            "histgb": histgb_model,
+            "anomaly": anomaly_model,
+            "meta": bundle,
+            "features": NUMERIC_FEATURES,
+        },
+        ensemble_path,
+    )
+    print(f"  Saved -> {ensemble_path}")
+
     manifest = {
         "model_version": "ibm-v4.0",
         "features": NUMERIC_FEATURES,
@@ -384,8 +423,43 @@ def train_meta(
     }
     (MODELS_DIR / "manifest.json").write_text(json.dumps(manifest, indent=2))
     print(f"  Manifest saved -> {MODELS_DIR / 'manifest.json'}")
+    write_comparison_report(auc=auc, f1=f1)
     check_memory("after meta")
     return meta
+
+
+def write_comparison_report(auc: float, f1: float) -> None:
+    baseline_auc = 0.8274
+    baseline_f1 = 0.0131
+    report = {
+        "v1_baseline": {
+            "version": "v1.0.0",
+            "dataset": "IBM AML HI-Small",
+            "auc_roc": baseline_auc,
+            "f1_score": baseline_f1,
+        },
+        "v4_new": {
+            "version": "v4.0.0",
+            "dataset": "IBM AML HI-Large",
+            "auc_roc": round(float(auc), 4),
+            "f1_score": round(float(f1), 4),
+        },
+        "improvement": {
+            "auc_absolute": round(float(auc) - baseline_auc, 4),
+            "f1_absolute": round(float(f1) - baseline_f1, 4),
+            "auc_percent": round(((float(auc) - baseline_auc) / baseline_auc) * 100, 2),
+            "f1_percent": round(((float(f1) - baseline_f1) / baseline_f1) * 100, 2),
+        },
+        "changes": [
+            "Dataset: 453MB -> 17GB source converted to Parquet",
+            "Features: 11 -> 18",
+            "Pipeline: Polars + Parquet",
+            "Anti-leakage: chronological split first, train-only aggregate stats",
+        ],
+    }
+    report_path = ROOT.parent.parent / "so_sanh_mo_hinh.json"
+    report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    print(f"  Comparison report saved -> {report_path}")
 
 
 def main() -> None:
@@ -421,9 +495,28 @@ def main() -> None:
         n_jobs=args.n_jobs,
         checkpoint=args.checkpoint,
     )
-    catboost = train_catboost(X_train, y_train, X_val, y_val, fast=args.fast, checkpoint=args.checkpoint)
-    histgb = train_histgb(X_train, y_train, X_val, y_val, fast=args.fast, checkpoint=args.checkpoint)
-    anomaly = train_anomaly(X_train, fast=args.fast, n_jobs=args.n_jobs, checkpoint=args.checkpoint)
+    catboost = train_catboost(
+        X_train,
+        y_train,
+        X_val,
+        y_val,
+        fast=args.fast,
+        checkpoint=args.checkpoint,
+    )
+    histgb = train_histgb(
+        X_train,
+        y_train,
+        X_val,
+        y_val,
+        fast=args.fast,
+        checkpoint=args.checkpoint,
+    )
+    anomaly = train_anomaly(
+        X_train,
+        fast=args.fast,
+        n_jobs=args.n_jobs,
+        checkpoint=args.checkpoint,
+    )
     train_meta(et, catboost, histgb, anomaly, X_val, y_val, X_test, y_test)
 
     print("\nAll models trained and saved to ai-engine/models/")

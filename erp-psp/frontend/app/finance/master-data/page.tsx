@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import axios from "axios";
 import { Banknote, Database, Landmark, Search, ShieldAlert } from "lucide-react";
+import { useSearchParams } from "next/navigation";
 
 import { Button } from "../../../components/ui/Button";
 import { Panel, PanelHead, PanelTitle } from "../../../components/ui/Panel";
@@ -61,8 +62,17 @@ type PageResponse<T> = {
 const nf = new Intl.NumberFormat("en-US");
 const money = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
 
+type Section = "transactions" | "accounts" | "fixed-assets" | "fx" | "users";
+
 export default function FinanceMasterData() {
-  const [tab, setTab] = useState<"transactions" | "accounts">("transactions");
+  const searchParams = useSearchParams();
+  const routeTab = searchParams.get("tab");
+  const section: Section =
+    routeTab === "accounts" || routeTab === "fixed-assets" || routeTab === "fx" || routeTab === "users"
+      ? routeTab
+      : "transactions";
+
+  const [tableTab, setTableTab] = useState<"transactions" | "accounts">(section === "accounts" ? "accounts" : "transactions");
   const [query, setQuery] = useState("");
   const [launderingOnly, setLaunderingOnly] = useState(false);
 
@@ -79,7 +89,7 @@ export default function FinanceMasterData() {
           params: { limit: 80, search: query || undefined },
         })
       ).data,
-    enabled: tab === "accounts",
+    enabled: section === "accounts" || tableTab === "accounts",
   });
 
   const transactions = useQuery({
@@ -90,25 +100,41 @@ export default function FinanceMasterData() {
           params: { limit: 80, search: query || undefined, laundering: launderingOnly ? true : undefined },
         })
       ).data,
-    enabled: tab === "transactions",
+    enabled: section === "transactions" || tableTab === "transactions",
   });
 
   const s = summary.data;
   const matchRate = useMemo(() => {
-    if (!s?.reconciliation_rows) return "0.0";
-    const matched = s.risk_buckets.reduce((sum, row) => sum + (row.risk_level === "LOW" ? row.txn_count : 0), 0);
+    if (!s?.operational_transactions) return "0.0";
+    const matched = (s.risk_buckets ?? []).reduce((sum, row) => sum + (row.risk_level === "LOW" ? row.txn_count : 0), 0);
     return ((matched / s.operational_transactions) * 100).toFixed(1);
   }, [s]);
+
+  const titleMap: Record<Section, string> = {
+    transactions: "IBM AML HI-Small Database",
+    accounts: "Cây tài khoản",
+    "fixed-assets": "Tài sản cố định",
+    fx: "Tỉ giá FX",
+    users: "Người dùng và RBAC",
+  };
+
+  const subtitleMap: Record<Section, string> = {
+    transactions: "Accounts và transactions đã combine trong DuckDB và cấp dữ liệu cho reconciliation.",
+    accounts: "Danh mục account, entity và bank đang dùng trong operational projection.",
+    "fixed-assets": "Route TSCĐ đã tách riêng. Branch hiện tại chưa có module TSCĐ chi tiết.",
+    fx: "Route FX đã tách riêng. Branch hiện tại chưa có bảng FX rates và revaluation UI.",
+    users: "Route RBAC đã tách riêng. Branch hiện tại chưa có user management UI chi tiết.",
+  };
+
+  const showPlaceholder = section === "fixed-assets" || section === "fx" || section === "users";
 
   return (
     <>
       <div className="px-5 pt-3.5 pb-2.5 bg-fin-bg1 border-b border-fin-border">
         <div className="flex items-center gap-3">
           <div>
-            <div className="font-display text-[15px] font-medium text-fin-text0">IBM AML HI-Small Database</div>
-            <div className="text-[10px] text-fin-text2 mt-0.5">
-              Accounts + transactions đã combine trong DuckDB · operational projection đang cấp dữ liệu cho reconciliation
-            </div>
+            <div className="font-display text-[15px] font-medium text-fin-text0">{titleMap[section]}</div>
+            <div className="text-[10px] text-fin-text2 mt-0.5">{subtitleMap[section]}</div>
           </div>
           <div className="ml-auto flex items-center gap-2">
             <div className="relative">
@@ -123,7 +149,7 @@ export default function FinanceMasterData() {
             <Button
               variant={launderingOnly ? "danger" : "secondary"}
               onClick={() => setLaunderingOnly((v) => !v)}
-              disabled={tab !== "transactions"}
+              disabled={showPlaceholder || tableTab !== "transactions"}
             >
               <ShieldAlert size={12} /> Laundering
             </Button>
@@ -144,7 +170,9 @@ export default function FinanceMasterData() {
           <Panel>
             <PanelHead>
               <PanelTitle>Top banks by transaction volume</PanelTitle>
-              <span className="ml-auto text-[10px] text-fin-text2">{nf.format(s?.banks_count ?? 0)} banks · {nf.format(s?.entities_count ?? 0)} entities</span>
+              <span className="ml-auto text-[10px] text-fin-text2">
+                {nf.format(s?.banks_count ?? 0)} banks · {nf.format(s?.entities_count ?? 0)} entities
+              </span>
             </PanelHead>
             <div className="overflow-x-auto">
               <table className="w-full text-[11px]">
@@ -188,23 +216,25 @@ export default function FinanceMasterData() {
         <Panel>
           <PanelHead>
             <div className="flex gap-1">
-              <Button size="sm" variant={tab === "transactions" ? "primary" : "ghost"} onClick={() => setTab("transactions")}>
+              <Button size="sm" variant={tableTab === "transactions" ? "primary" : "ghost"} onClick={() => setTableTab("transactions")}>
                 Transactions
               </Button>
-              <Button size="sm" variant={tab === "accounts" ? "primary" : "ghost"} onClick={() => setTab("accounts")}>
+              <Button size="sm" variant={tableTab === "accounts" ? "primary" : "ghost"} onClick={() => setTableTab("accounts")}>
                 Accounts
               </Button>
             </div>
             <span className="ml-auto text-[10px] text-fin-text2">
-              {tab === "transactions"
-                ? `${nf.format(transactions.data?.total ?? 0)} combined rows`
-                : `${nf.format(accounts.data?.total ?? 0)} account rows`}
+              {tableTab === "accounts"
+                ? `${nf.format(accounts.data?.total ?? 0)} account rows`
+                : `${nf.format(transactions.data?.total ?? 0)} combined rows`}
             </span>
           </PanelHead>
-          {tab === "transactions" ? (
-            <TransactionsTable loading={transactions.isLoading} rows={transactions.data?.items ?? []} />
-          ) : (
+          {showPlaceholder ? (
+            <EmptyState section={section} />
+          ) : tableTab === "accounts" || section === "accounts" ? (
             <AccountsTable loading={accounts.isLoading} rows={accounts.data?.items ?? []} />
+          ) : (
+            <TransactionsTable loading={transactions.isLoading} rows={transactions.data?.items ?? []} />
           )}
         </Panel>
       </div>
@@ -252,6 +282,22 @@ function Bucket({ label, value, total }: { label: string; value: number; total: 
       <div className="h-2 rounded bg-fin-bg2">
         <div className={`h-2 rounded ${color}`} style={{ width: `${pct}%` }} />
       </div>
+    </div>
+  );
+}
+
+function EmptyState({ section }: { section: Section }) {
+  const bodyMap: Record<Section, string> = {
+    transactions: "",
+    accounts: "",
+    "fixed-assets": "Module tài sản cố định chưa có page chi tiết trong snapshot này. Điều hướng đã được phân tách đúng, không còn rơi về Master data generic.",
+    fx: "Module FX chưa có page chi tiết trong snapshot này. Điều hướng đã được phân tách đúng, không còn rơi về Master data generic.",
+    users: "Module RBAC chưa có page chi tiết trong snapshot này. Điều hướng đã được phân tách đúng, không còn rơi về Master data generic.",
+  };
+  return (
+    <div className="px-4 py-8">
+      <div className="text-[13px] font-medium text-fin-text0">{section}</div>
+      <div className="mt-2 max-w-[720px] text-[11px] text-fin-text2">{bodyMap[section]}</div>
     </div>
   );
 }

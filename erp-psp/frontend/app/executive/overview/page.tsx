@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   Area,
@@ -24,6 +24,8 @@ import { formatVND } from "../../../lib/formatters";
 import { cn } from "../../../lib/cn";
 
 export default function CFOOverviewPage() {
+  const [today, setToday] = useState("");
+  useEffect(() => { setToday(new Date().toLocaleDateString("vi-VN")); }, []);
   const { data: results = [] } = useQuery({
     queryKey: ["reconciliation", "ALL"],
     queryFn: () => reconciliationService.listResults({}),
@@ -89,7 +91,7 @@ export default function CFOOverviewPage() {
         <div>
           <div className="font-display text-[16px] font-medium text-cfo-text0">CFO Overview</div>
           <div className="text-[11px] text-cfo-text2 mt-0.5">
-            {new Date().toLocaleDateString("vi-VN")} · Dữ liệu cập nhật realtime qua SSE
+            {today} · Dữ liệu cập nhật realtime qua SSE
           </div>
         </div>
         <div className="ml-auto flex gap-2">

@@ -16,7 +16,8 @@ interface SidebarItemProps {
 
 export function SidebarItem({ href, label, icon: Icon, theme = "finance", badge }: SidebarItemProps) {
   const pathname = usePathname();
-  const active = pathname?.startsWith(href.split("?")[0]);
+  const cleanHref = href.split("?")[0];
+  const active = pathname === cleanHref;
   const dark = theme === "cfo";
 
   return (

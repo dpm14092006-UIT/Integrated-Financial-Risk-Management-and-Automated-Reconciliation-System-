@@ -1,6 +1,23 @@
 "use client";
 
-import { GitMerge, Receipt, CreditCard, Landmark, Coins, BookOpen, Scale, BarChart3, type LucideIcon } from "lucide-react";
+import {
+  LayoutDashboard,
+  ClipboardList,
+  SplitSquareHorizontal,
+  CheckCircle2,
+  Combine,
+  BookOpen,
+  ListTree,
+  Building2,
+  CalendarDays,
+  ArrowUpFromLine,
+  ArrowDownToLine,
+  Banknote,
+  ArrowLeftRight,
+  Upload,
+  type LucideIcon,
+} from "lucide-react";
+import { useEffect, useState } from "react";
 import { useAuthStore } from "../../store/auth";
 import { SidebarItem } from "../ui/SidebarItem";
 
@@ -10,32 +27,43 @@ interface NavSection {
     href: string;
     label: string;
     icon: LucideIcon;
-    badge?: { count: number; tone?: "warn" | "ok" | "danger" };
+    badge?: number;
   }>;
 }
 
 const SECTIONS: NavSection[] = [
   {
-    label: "Workflows",
+    label: "Tài chính · Đối soát",
     items: [
-      { href: "/finance/reconciliation", label: "Reconciliation", icon: GitMerge, badge: { count: 7, tone: "danger" } },
-      { href: "/finance/ar", label: "AR / Invoices", icon: Receipt, badge: { count: 3, tone: "warn" } },
-      { href: "/finance/ap", label: "AP / Bills", icon: CreditCard },
+      { href: "/finance/reconciliation/dashboard", label: "Tổng quan", icon: LayoutDashboard },
+      { href: "/finance/reconciliation", label: "Worklist", icon: ClipboardList, badge: 662 },
+      { href: "/finance/reconciliation/partial", label: "Khớp một phần", icon: SplitSquareHorizontal, badge: 23 },
+      { href: "/finance/reconciliation/matched", label: "Đã khớp", icon: CheckCircle2, badge: 847 },
+      { href: "/finance/reconciliation/manual-match", label: "Khớp thủ công", icon: Combine },
     ],
   },
   {
-    label: "Master data",
+    label: "Sổ cái · GL",
     items: [
-      { href: "/finance/master-data", label: "Counterparties", icon: Landmark },
-      { href: "/finance/master-data?tab=accounts", label: "Chart of accounts", icon: Coins },
-      { href: "/finance/master-data?tab=journals", label: "Journal entries", icon: BookOpen },
+      { href: "/finance/journals", label: "Bút toán", icon: BookOpen },
+      { href: "/finance/chart-of-accounts", label: "Cây tài khoản", icon: ListTree },
+      { href: "/finance/fixed-assets", label: "Tài sản cố định", icon: Building2 },
+      { href: "/finance/fiscal-periods", label: "Kỳ kế toán", icon: CalendarDays },
     ],
   },
   {
-    label: "Reports",
+    label: "AR · AP · Ngân quỹ",
     items: [
-      { href: "/finance/dashboard", label: "Trial balance", icon: Scale },
-      { href: "/finance/dashboard?tab=aging", label: "Aging report", icon: BarChart3 },
+      { href: "/finance/ar", label: "Phải thu (AR)", icon: ArrowUpFromLine, badge: 42 },
+      { href: "/finance/ap", label: "Phải trả (AP)", icon: ArrowDownToLine, badge: 18 },
+      { href: "/finance/cash", label: "Ngân quỹ · Cash", icon: Banknote },
+      { href: "/finance/fx", label: "Tỉ giá · FX", icon: ArrowLeftRight },
+    ],
+  },
+  {
+    label: "Nhập · Đầu vào",
+    items: [
+      { href: "/finance/reconciliation/import", label: "Import sao kê", icon: Upload },
     ],
   },
 ];
@@ -43,11 +71,12 @@ const SECTIONS: NavSection[] = [
 export function FinanceShell({ children }: { children: React.ReactNode }) {
   const user = useAuthStore((s) => s.user);
   const initials = (user?.email ?? "NT").slice(0, 2).toUpperCase();
-  const today = new Date().toLocaleDateString("vi-VN");
+  const [today, setToday] = useState("");
+  useEffect(() => { setToday(new Date().toLocaleDateString("vi-VN")); }, []);
 
   return (
-    <div className="grid grid-cols-[192px_1fr] grid-rows-[48px_1fr] min-h-screen bg-fin-bg0 text-fin-text0">
-      {/* Topbar spans full width */}
+    <div className="grid grid-cols-[220px_1fr] grid-rows-[48px_1fr] min-h-screen bg-fin-bg0 text-fin-text0">
+      {/* Topbar */}
       <header className="col-span-2 bg-fin-bg1 border-b border-fin-border flex items-center px-4 gap-3">
         <div className="flex items-center gap-2 font-display text-[14px] font-bold text-fin-text0">
           <span className="w-2 h-2 rounded-full bg-fin-green-md" />
@@ -76,12 +105,19 @@ export function FinanceShell({ children }: { children: React.ReactNode }) {
       {/* Sidebar */}
       <aside className="bg-fin-bg1 border-r border-fin-border py-3 overflow-y-auto">
         {SECTIONS.map((section) => (
-          <div key={section.label} className="px-2.5 mb-5">
+          <div key={section.label} className="px-2.5 mb-4">
             <div className="text-[9px] tracking-widest3 text-fin-text3 px-1 mb-1.5 uppercase">
               {section.label}
             </div>
             {section.items.map((item) => (
-              <SidebarItem key={item.href} href={item.href} label={item.label} icon={item.icon} theme="finance" badge={item.badge?.count} />
+              <SidebarItem
+                key={item.href}
+                href={item.href}
+                label={item.label}
+                icon={item.icon}
+                theme="finance"
+                badge={item.badge}
+              />
             ))}
           </div>
         ))}
