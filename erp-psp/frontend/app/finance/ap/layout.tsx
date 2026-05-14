@@ -1,4 +1,10 @@
 import { ReconShell } from "../../../components/layout/ReconShell";
+import { Suspense } from "react";
+
 export default function ApLayout({ children }: { children: React.ReactNode }) {
-  return <ReconShell>{children}</ReconShell>;
+  return (
+    <Suspense fallback={null}>
+      <ReconShell>{children}</ReconShell>
+    </Suspense>
+  );
 }

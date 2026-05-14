@@ -13,6 +13,7 @@ RUN pip install --no-cache-dir \
     fastapi==0.111.0 \
     uvicorn[standard]==0.29.0 \
     bentoml==1.2.13 \
+    duckdb==1.1.3 \
     polars==0.20.18 \
     numpy==1.26.4 \
     scikit-learn==1.4.2 \

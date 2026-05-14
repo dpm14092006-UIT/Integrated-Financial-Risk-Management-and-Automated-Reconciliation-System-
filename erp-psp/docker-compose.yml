@@ -61,7 +61,7 @@ services:
       JWT_ALGORITHM: HS256
       COOKIE_SECURE: "false"
     ports:
-      - "3001:3001"
+      - "3002:3001"
     depends_on:
       backend:
         condition: service_healthy
