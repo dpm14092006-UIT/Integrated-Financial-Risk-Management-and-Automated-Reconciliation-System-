@@ -10,7 +10,8 @@ const config: Config = {
     extend: {
       fontFamily: {
         mono: ["var(--mono)", "JetBrains Mono", "ui-monospace", "monospace"],
-        display: ["var(--display)", "Newsreader", "Georgia", "serif"],
+        sans: ["PT Root UI", "Clear Sans", "-apple-system", "BlinkMacSystemFont", "system-ui", "sans-serif"],
+        display: ["PT Root UI", "Clear Sans", "sans-serif"],
       },
       colors: {
         // Finance workspace — light palette

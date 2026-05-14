@@ -2,13 +2,19 @@
 
 import {
   LayoutDashboard,
-  TrendingUp,
-  ShieldCheck,
+  ScanSearch,
+  ShieldAlert,
+  Briefcase,
   FileWarning,
+  Activity,
   GitMerge,
-  Receipt,
-  CreditCard,
-  Database,
+  Wallet,
+  Users,
+  ScrollText,
+  Settings,
+  Brain,
+  History,
+  Layers,
   Bell,
   type LucideIcon,
 } from "lucide-react";
@@ -19,17 +25,49 @@ import { useAuthStore } from "../../store/auth";
 import { useNotificationStore } from "../../store/notifications";
 import { useEffect, useState } from "react";
 
-const NAV_EXEC = [
-  { href: "/executive/overview", label: "Overview", icon: LayoutDashboard },
-  { href: "/executive/liquidity", label: "Liquidity", icon: TrendingUp },
-  { href: "/executive/risk", label: "Risk map", icon: ShieldCheck, badge: 3 },
-  { href: "/executive/str-reports", label: "STR reports", icon: FileWarning },
-];
-const NAV_FIN = [
-  { href: "/finance/reconciliation", label: "Reconciliation", icon: GitMerge, badge: 7 },
-  { href: "/finance/ar", label: "AR / Invoices", icon: Receipt },
-  { href: "/finance/ap", label: "AP / Bills", icon: CreditCard },
-  { href: "/finance/master-data", label: "Master data", icon: Database },
+const NAV: Array<{
+  label: string;
+  items: Array<{ href: string; label: string; icon: LucideIcon; badge?: number }>;
+}> = [
+  {
+    label: "Overview",
+    items: [
+      { href: "/executive/overview", label: "Dashboard", icon: LayoutDashboard },
+    ],
+  },
+  {
+    label: "AML & Compliance",
+    items: [
+      { href: "/executive/pre-screening", label: "Pre-Screening", icon: ScanSearch },
+      { href: "/executive/risk", label: "Risk Scoring", icon: ShieldAlert, badge: 3 },
+      { href: "/executive/case-management", label: "Case Management", icon: Briefcase },
+      { href: "/executive/str-reports", label: "SAR/CTR Reports", icon: FileWarning },
+    ],
+  },
+  {
+    label: "Operations",
+    items: [
+      { href: "/executive/transaction-monitor", label: "Transaction Monitor", icon: Activity },
+      { href: "/executive/reconciliation", label: "Reconciliation", icon: GitMerge, badge: 7 },
+      { href: "/executive/settlement", label: "Settlement", icon: Wallet },
+    ],
+  },
+  {
+    label: "Administration",
+    items: [
+      { href: "/executive/user-management", label: "User Management", icon: Users },
+      { href: "/executive/audit-log", label: "Audit Log", icon: ScrollText },
+      { href: "/executive/system-config", label: "System Config", icon: Settings },
+    ],
+  },
+  {
+    label: "Model Management",
+    items: [
+      { href: "/executive/ml-models", label: "ML Models", icon: Brain },
+      { href: "/executive/training-history", label: "Training History", icon: History },
+      { href: "/executive/feature-explorer", label: "Feature Explorer", icon: Layers },
+    ],
+  },
 ];
 
 export function CfoShell({ children }: { children: React.ReactNode }) {
@@ -50,8 +88,7 @@ export function CfoShell({ children }: { children: React.ReactNode }) {
   }, []);
 
   return (
-    <div className="grid grid-cols-[200px_1fr] grid-rows-[48px_1fr] min-h-screen bg-cfo-bg0 text-cfo-text0">
-      {/* topbar */}
+    <div className="grid grid-cols-[220px_1fr] grid-rows-[48px_1fr] min-h-screen bg-cfo-bg0 text-cfo-text0">
       <header className="col-span-2 bg-cfo-bg1 border-b border-cfo-border flex items-center px-4 gap-4 z-10">
         <div className="flex items-center gap-2 font-display text-[15px] font-bold text-cfo-text0 tracking-wide">
           <span className="w-2 h-2 rounded-full bg-cfo-blue shadow-[0_0_0_2px_#0d4a8a]" />
@@ -78,37 +115,27 @@ export function CfoShell({ children }: { children: React.ReactNode }) {
         </div>
       </header>
 
-      {/* sidebar */}
       <aside className="bg-cfo-bg1 border-r border-cfo-border py-3 overflow-y-auto">
-        <SidebarSection label="Executive" items={NAV_EXEC} />
-        <SidebarSection label="Finance" items={NAV_FIN} />
+        {NAV.map((section) => (
+          <div key={section.label} className="px-3 mb-4">
+            <div className="text-[9px] tracking-widest3 text-cfo-text2 uppercase px-1 mb-1.5">
+              {section.label}
+            </div>
+            {section.items.map(({ href, label, icon, badge }) => (
+              <SidebarItem key={href} href={href} label={label} icon={icon} badge={badge} theme="cfo" />
+            ))}
+          </div>
+        ))}
         <div className="px-3 mt-auto">
           <div className="text-[9px] tracking-widest3 text-cfo-text2 uppercase px-1 mb-1">System</div>
           <SystemRow label="DuckDB" />
-          <SystemRow label="BentoML" />
+          <SystemRow label="AI Engine" />
           <SystemRow label="Celery" />
           <SystemRow label="Recon lag 2m" warn />
         </div>
       </aside>
 
       <main className="bg-cfo-bg0 overflow-y-auto flex flex-col">{children}</main>
-    </div>
-  );
-}
-
-function SidebarSection({
-  label,
-  items,
-}: {
-  label: string;
-  items: Array<{ href: string; label: string; icon: LucideIcon; badge?: number }>;
-}) {
-  return (
-    <div className="px-3 mb-5">
-      <div className="text-[9px] tracking-widest3 text-cfo-text2 uppercase px-1 mb-1.5">{label}</div>
-      {items.map(({ href, label: lbl, icon, badge }) => (
-        <SidebarItem key={href} href={href} label={lbl} icon={icon} badge={badge} theme="cfo" />
-      ))}
     </div>
   );
 }

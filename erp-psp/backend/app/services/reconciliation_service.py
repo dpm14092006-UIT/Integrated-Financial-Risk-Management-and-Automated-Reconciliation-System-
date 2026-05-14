@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from dataclasses import dataclass
 from datetime import date, datetime, timezone, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
@@ -29,6 +30,8 @@ from app.services import audit_service
 from app.services.pre_screening_service import get_tolerance
 from app.services.ledger_service import record_recon_adjustment
 
+
+logger = logging.getLogger(__name__)
 
 BankCode = Literal["VCB", "CTB", "BINANCE"]
 MatchStatus = Literal["MATCHED", "PARTIAL", "UNMATCHED", "PENDING", "PENDING_MANUAL", "EXCEPTION", "DUPLICATE"]
@@ -691,7 +694,20 @@ def _guess_difference_reason(diff: Decimal, description: str) -> str:
 
 
 def _mark_statement(conn: duckdb.DuckDBPyConnection, statement_id: UUID, status_val: str) -> None:
-    conn.execute("UPDATE bank_statements SET matched_status = ? WHERE id = ?", [status_val, statement_id])
+    try:
+        conn.execute("UPDATE bank_statements SET matched_status = ? WHERE id = ?", [status_val, statement_id])
+    except duckdb.ConstraintException as exc:
+        # DuckDB can raise a false primary-key duplicate when updating a
+        # non-key column on UUID primary-key tables. The reconciliation result
+        # is the source of truth for the Worklist, so do not fail the resolve
+        # action just because this denormalized statement status could not be
+        # refreshed.
+        logger.warning(
+            "Could not update bank_statements.matched_status for %s to %s: %s",
+            statement_id,
+            status_val,
+            exc,
+        )
 
 
 def _get_result(conn: duckdb.DuckDBPyConnection, result_id: UUID) -> ReconciliationResult:

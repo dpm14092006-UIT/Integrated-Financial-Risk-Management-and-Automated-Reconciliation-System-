@@ -21,6 +21,22 @@ interface AuthState {
 
 const authApi = axios.create({ baseURL: "" });
 
+function extractErrorMessage(error: unknown): string {
+  if (axios.isAxiosError(error)) {
+    const message = error.response?.data?.message;
+    if (typeof message === "string" && message.trim()) {
+      return message;
+    }
+    if (error.response?.status === 401) {
+      return "Email hoặc mật khẩu không đúng";
+    }
+    if (error.response?.status && error.response.status >= 500) {
+      return "Dịch vụ đăng nhập tạm thời không khả dụng";
+    }
+  }
+  return "Không thể đăng nhập lúc này";
+}
+
 export const useAuthStore = create<AuthState>((set) => ({
   user: null,
   isLoading: false,
@@ -30,9 +46,9 @@ export const useAuthStore = create<AuthState>((set) => ({
       await authApi.post("/api/auth/login", { email, password });
       const response = await authApi.get("/api/auth/me");
       set({ user: response.data?.user ?? null, isLoading: false });
-    } catch {
+    } catch (error) {
       set({ user: null, isLoading: false });
-      throw new Error("Email hoặc mật khẩu không đúng");
+      throw new Error(extractErrorMessage(error));
     }
   },
   logout: async () => {

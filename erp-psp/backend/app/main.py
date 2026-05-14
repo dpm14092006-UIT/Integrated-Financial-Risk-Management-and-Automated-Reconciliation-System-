@@ -65,6 +65,17 @@ app.add_middleware(
 app.include_router(api_v1_router, prefix="/api/v1")
 
 
+@app.get("/", tags=["system"])
+async def root() -> dict[str, str]:
+    return {
+        "service": "ERP PSP Backend",
+        "status": "ok",
+        "health": "/health",
+        "docs": "/docs",
+        "api": "/api/v1",
+    }
+
+
 @app.get("/health", tags=["system"])
 async def health(request: Request) -> dict[str, str]:
     redis_status = "unavailable"

@@ -1,14 +1,16 @@
 "use client";
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 
 import {
   useImportStatement,
   useReconciliationItems,
+  useResolveItem,
   type ReconciliationItem,
 } from "../../../hooks/useReconciliation";
+import { PartialMatchModal } from "../../../components/finance/PartialMatchModal";
 import { reconciliationService } from "../../../lib/services";
 import { formatVND, formatUSD } from "../../../lib/formatters";
 
@@ -23,12 +25,23 @@ const TABS: { key: Tab; label: string; bdClass?: string }[] = [
 
 export default function WorklistPage() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const [activeTab, setActiveTab] = useState<Tab>("UNMATCHED");
   const [search, setSearch] = useState("");
   const [bankFilter, setBankFilter] = useState("Tất cả · 3");
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [matchingId, setMatchingId] = useState<string | null>(null);
+  const [openedItem, setOpenedItem] = useState<ReconciliationItem | null>(null);
+
+  useEffect(() => {
+    const tab = searchParams.get("tab");
+    if (tab === "PARTIAL") setActiveTab("PARTIAL");
+    else if (tab === "MATCHED") setActiveTab("MATCHED");
+    else setActiveTab("UNMATCHED");
+  }, [searchParams]);
 
   const { data: items = [], isLoading, isError } = useReconciliationItems(activeTab === "REJECTED" ? "UNMATCHED" : activeTab);
+  const resolveItem = useResolveItem();
   const { data: allCounts } = useQuery({
     queryKey: ["reconciliation", "ALL"],
     queryFn: () => reconciliationService.listResults({}),
@@ -62,10 +75,89 @@ export default function WorklistPage() {
   };
 
   const selectedCount = selectedIds.size;
+  const selectedItems = useMemo(
+    () => filtered.filter((item) => selectedIds.has(item.id)),
+    [filtered, selectedIds]
+  );
+
+  function itemAmount(item: ReconciliationItem) {
+    const amount = Number(item.amount ?? 0);
+    return Number.isFinite(amount) ? amount : 0;
+  }
 
   function formatAmt(item: ReconciliationItem) {
     if (item.amount == null) return "—";
-    return item.currency === "USD" ? formatUSD(item.amount) : formatVND(item.amount);
+    const amount = itemAmount(item);
+    return item.currency === "USD" ? formatUSD(amount) : formatVND(amount);
+  }
+
+  const resolveActionFor = (item: ReconciliationItem) => (
+    item.match_type === "PARTIAL" ? "accept" : "manual"
+  );
+
+  const openItem = useCallback((item: ReconciliationItem) => {
+    setOpenedItem(item);
+  }, []);
+
+  const closeOpenedItem = useCallback(() => {
+    setOpenedItem(null);
+  }, []);
+
+  const openManualMatch = useCallback((item: ReconciliationItem) => {
+    router.push(`/finance/reconciliation/manual-match?focus=${item.id}`);
+  }, [router]);
+
+  async function matchItem(item: ReconciliationItem) {
+    if (item.match_type !== "PARTIAL" && item.match_type !== "UNMATCHED") return;
+    if (item.match_type === "UNMATCHED") {
+      openManualMatch(item);
+      return;
+    }
+    setMatchingId(item.id);
+    try {
+      await resolveItem.mutateAsync({
+        id: item.id,
+        action: resolveActionFor(item),
+        status: activeTab === "REJECTED" ? "UNMATCHED" : activeTab,
+      });
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        next.delete(item.id);
+        return next;
+      });
+    } catch (error) {
+      console.error(error);
+      window.alert("Không thể khớp mục này. Vui lòng thử lại hoặc mở khớp thủ công.");
+    } finally {
+      setMatchingId(null);
+    }
+  }
+
+  async function matchSelected() {
+    const candidates = selectedItems.filter((item) => item.match_type === "PARTIAL" || item.match_type === "UNMATCHED");
+    for (const item of candidates) {
+      await matchItem(item);
+    }
+  }
+
+  async function sendSelectedToManual() {
+    const candidates = selectedItems.filter((item) => item.match_type === "PARTIAL" || item.match_type === "UNMATCHED");
+    try {
+      for (const item of candidates) {
+        setMatchingId(item.id);
+        await resolveItem.mutateAsync({
+          id: item.id,
+          action: "manual",
+          status: activeTab === "REJECTED" ? "UNMATCHED" : activeTab,
+        });
+      }
+      setSelectedIds(new Set());
+    } catch (error) {
+      console.error(error);
+      window.alert("Không thể chuyển các mục đã chọn sang khớp thủ công. Vui lòng thử lại.");
+    } finally {
+      setMatchingId(null);
+    }
   }
 
   return (
@@ -93,7 +185,10 @@ export default function WorklistPage() {
           <div
             key={tab.key}
             className={"tab" + (activeTab === tab.key ? " on" : "")}
-            onClick={() => setActiveTab(tab.key)}
+            onClick={() => {
+              setActiveTab(tab.key);
+              router.replace(tab.key === "UNMATCHED" ? "/finance/reconciliation" : `/finance/reconciliation?tab=${tab.key}`);
+            }}
           >
             {tab.label}
             <span className={"ct" + (tab.bdClass ? " " + tab.bdClass : "")}>
@@ -102,7 +197,7 @@ export default function WorklistPage() {
           </div>
         ))}
         <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 8, padding: "0 18px", fontSize: 9.5, color: "var(--t3)", letterSpacing: ".05em" }}>
-          CHU KỲ <b style={{ color: "var(--t1)", marginLeft: 4 }}>{new Date().toLocaleDateString("vi-VN")} · 06:00</b>
+          CHU KỲ <b style={{ color: "var(--t1)", marginLeft: 4 }}><ClientDate /> · 06:00</b>
         </div>
       </div>
 
@@ -138,8 +233,12 @@ export default function WorklistPage() {
           {selectedCount > 0 && (
             <div className="r aic gap-2" style={{ padding: "8px 12px", borderTop: "1px solid var(--border)", background: "var(--bg2)" }}>
               <span style={{ fontSize: 10, color: "var(--t1)", fontWeight: 500 }}>HÀNG LOẠT ({selectedCount}):</span>
-              <button className="bt sm green">✓ Khớp với gợi ý AI</button>
-              <button className="bt sm">⇄ Khớp thủ công</button>
+              <button className="bt sm green" onClick={matchSelected} disabled={resolveItem.isPending}>
+                ✓ {resolveItem.isPending ? "Đang khớp..." : "Khớp với gợi ý AI"}
+              </button>
+              <button className="bt sm" onClick={sendSelectedToManual} disabled={resolveItem.isPending}>
+                ⇄ Khớp thủ công
+              </button>
               <button className="bt sm amber">≈ Đánh dấu cần chứng từ</button>
               <button className="bt sm red ghost">Reject + ghi note</button>
               <span style={{ marginLeft: "auto", fontSize: 9.5, color: "var(--t2)" }}>
@@ -201,6 +300,8 @@ export default function WorklistPage() {
                 const sel = selectedIds.has(item.id);
                 const isPartial = item.match_type === "PARTIAL";
                 const isUnmatched = item.match_type === "UNMATCHED";
+                const canMatch = isPartial || isUnmatched;
+                const isMatching = matchingId === item.id;
                 return (
                   <tr key={item.id} className={sel ? "sel" : ""}>
                     <td>
@@ -244,11 +345,22 @@ export default function WorklistPage() {
                       <div className="r gap-2">
                         <button
                           className="bt xs"
-                          onClick={() => router.push(`/finance/reconciliation/${item.id}`)}
+                          type="button"
+                          onClick={() => openItem(item)}
                         >
                           Mở
                         </button>
-                        <button className="bt xs green">Khớp</button>
+                        {canMatch && (
+                          <button
+                            className="bt xs green"
+                            type="button"
+                            onClick={() => matchItem(item)}
+                            disabled={resolveItem.isPending}
+                            title={isUnmatched ? "Mở màn hình khớp thủ công cho mục này" : "Chấp nhận partial match"}
+                          >
+                            {isMatching ? "Đang..." : "Khớp"}
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -263,7 +375,7 @@ export default function WorklistPage() {
             <span style={{ marginLeft: "auto" }}>
               Tổng giá trị unmatched:{" "}
               <b style={{ color: "var(--t0)", fontVariantNumeric: "tabular-nums" }}>
-                {formatVND(filtered.filter((f) => f.match_type === "UNMATCHED").reduce((s, f) => s + (f.amount ?? 0), 0))}
+                {formatVND(filtered.filter((f) => f.match_type === "UNMATCHED").reduce((s, f) => s + itemAmount(f), 0))}
               </b>
             </span>
           </div>
@@ -295,6 +407,17 @@ export default function WorklistPage() {
           </div>
         )}
       </div>
+      {openedItem && (
+        openedItem.match_type === "PARTIAL" ? (
+          <PartialMatchModal item={openedItem} onClose={closeOpenedItem} />
+        ) : (
+          <UnmatchedItemModal
+            item={openedItem}
+            onClose={closeOpenedItem}
+            onManualMatch={() => openManualMatch(openedItem)}
+          />
+        )
+      )}
     </>
   );
 }
@@ -348,5 +471,71 @@ function RunEngineButton() {
       <span style={{ fontSize: 13 }}>⟳</span>
       {busy ? "Đang chạy..." : "Run engine"}
     </button>
+  );
+}
+
+function ClientDate() {
+  const [d, setD] = useState("");
+  useEffect(() => { setD(new Date().toLocaleDateString("vi-VN")); }, []);
+  return <>{d}</>;
+}
+
+function UnmatchedItemModal({
+  item,
+  onClose,
+  onManualMatch,
+}: {
+  item: ReconciliationItem;
+  onClose: () => void;
+  onManualMatch: () => void;
+}) {
+  const amount = item.amount == null
+    ? "—"
+    : item.currency === "USD"
+      ? formatUSD(Number(item.amount))
+      : formatVND(Number(item.amount));
+
+  return (
+    <div className="fixed inset-0 z-50 grid place-items-center bg-black/50 p-6" onClick={onClose}>
+      <div
+        className="pn"
+        style={{ width: "min(520px, 100%)", maxHeight: "calc(100vh - 48px)", overflow: "auto" }}
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div className="pn-h">
+          <div className="pn-t">Chi tiết Worklist</div>
+          <span className="pn-st">UNMATCHED</span>
+          <div className="pn-act">
+            <button className="bt xs ghost" type="button" onClick={onClose}>Đóng</button>
+          </div>
+        </div>
+        <div style={{ padding: 16, display: "grid", gap: 12 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 10 }}>
+            <DetailCell label="Ref" value={item.txn_ref ?? item.transaction_id ?? item.id} />
+            <DetailCell label="Ngân hàng" value={item.bank ?? "—"} />
+            <DetailCell label="Ngày" value={item.date ?? "—"} />
+            <DetailCell label="Số tiền" value={amount} />
+          </div>
+          <DetailCell label="Mô tả" value={item.description ?? "Không có mô tả"} />
+          <DetailCell
+            label="Lý do"
+            value={item.difference_reason ?? "Chưa tìm thấy bản ghi sao kê hoặc candidate phù hợp để auto-match"}
+          />
+          <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+            <button className="bt xs" type="button" onClick={onClose}>Để sau</button>
+            <button className="bt xs green" type="button" onClick={onManualMatch}>Mở khớp thủ công</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function DetailCell({ label, value }: { label: string; value: string }) {
+  return (
+    <div style={{ display: "grid", gap: 4 }}>
+      <span style={{ fontSize: 10, color: "var(--t3)", letterSpacing: ".05em", textTransform: "uppercase" }}>{label}</span>
+      <span style={{ fontSize: 12, color: "var(--t0)", lineHeight: 1.5 }}>{value}</span>
+    </div>
   );
 }
