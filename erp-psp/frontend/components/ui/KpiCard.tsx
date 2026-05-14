@@ -1,5 +1,6 @@
 "use client";
 
+import { memo } from "react";
 import { Line, LineChart, ResponsiveContainer } from "recharts";
 import { cn } from "../../lib/cn";
 
@@ -21,7 +22,7 @@ interface KpiCardProps {
   spark?: number[];
 }
 
-export function KpiCard({ accent, label, value, trend, meta, spark = [] }: KpiCardProps) {
+export const KpiCard = memo(function KpiCard({ accent, label, value, trend, meta, spark = [] }: KpiCardProps) {
   const { bar, stroke, value: valueColor } = accentMap[accent];
   const data = spark.map((y, i) => ({ x: i, y }));
   const trendCls =
@@ -32,7 +33,7 @@ export function KpiCard({ accent, label, value, trend, meta, spark = [] }: KpiCa
         : "text-cfo-text2";
 
   return (
-    <div className="relative bg-cfo-bg1 border border-cfo-border rounded p-3.5 overflow-hidden">
+    <div className="kpi-finance relative bg-cfo-bg1 border border-cfo-border rounded p-3.5 overflow-hidden">
       <span className={cn("absolute top-0 left-0 right-0 h-0.5", bar)} />
       <div className="text-[10px] tracking-wide text-cfo-text2 mb-1.5">{label}</div>
       <div className={cn("text-[20px] font-medium leading-none tabular-nums", valueColor)}>
@@ -53,4 +54,4 @@ export function KpiCard({ accent, label, value, trend, meta, spark = [] }: KpiCa
       )}
     </div>
   );
-}
+});

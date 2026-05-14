@@ -1,5 +1,6 @@
 "use client";
 
+import { memo, useEffect, useState } from "react";
 import {
   LayoutDashboard,
   ScanSearch,
@@ -23,7 +24,6 @@ import { SseIndicator } from "../ui/SseIndicator";
 import { SidebarItem } from "../ui/SidebarItem";
 import { useAuthStore } from "../../store/auth";
 import { useNotificationStore } from "../../store/notifications";
-import { useEffect, useState } from "react";
 
 const NAV: Array<{
   label: string;
@@ -74,18 +74,6 @@ export function CfoShell({ children }: { children: React.ReactNode }) {
   const user = useAuthStore((s) => s.user);
   const initials = (user?.email ?? "CF").slice(0, 2).toUpperCase();
   const unread = useNotificationStore((s) => s.unread);
-  const [clock, setClock] = useState("--:--:-- ICT");
-
-  useEffect(() => {
-    const tick = () => {
-      const d = new Date();
-      const pad = (n: number) => String(n).padStart(2, "0");
-      setClock(`${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())} ICT`);
-    };
-    tick();
-    const id = setInterval(tick, 1000);
-    return () => clearInterval(id);
-  }, []);
 
   return (
     <div className="grid grid-cols-[220px_1fr] grid-rows-[48px_1fr] min-h-screen bg-cfo-bg0 text-cfo-text0">
@@ -101,7 +89,7 @@ export function CfoShell({ children }: { children: React.ReactNode }) {
         <span className="w-px h-5 bg-cfo-border" />
         <SseIndicator />
         <div className="ml-auto flex items-center gap-3">
-          <span className="text-[11px] text-cfo-text2 tabular-nums">{clock}</span>
+          <HeaderClock />
           <button className="relative cursor-pointer">
             <Bell size={16} className="text-cfo-text1" />
             {unread > 0 && (
@@ -140,11 +128,28 @@ export function CfoShell({ children }: { children: React.ReactNode }) {
   );
 }
 
-function SystemRow({ label, warn = false }: { label: string; warn?: boolean }) {
+const HeaderClock = memo(function HeaderClock() {
+  const [clock, setClock] = useState("--:--:-- ICT");
+
+  useEffect(() => {
+    const tick = () => {
+      const d = new Date();
+      const pad = (n: number) => String(n).padStart(2, "0");
+      setClock(`${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())} ICT`);
+    };
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  return <span className="text-[11px] text-cfo-text2 tabular-nums">{clock}</span>;
+});
+
+const SystemRow = memo(function SystemRow({ label, warn = false }: { label: string; warn?: boolean }) {
   return (
     <div className="flex items-center gap-1.5 text-[10px] text-cfo-text2 mb-1">
       <span className={`${warn ? "bg-cfo-amber" : "bg-cfo-green"} w-1.5 h-1.5 rounded-full`} />
       {label}
     </div>
   );
-}
+});

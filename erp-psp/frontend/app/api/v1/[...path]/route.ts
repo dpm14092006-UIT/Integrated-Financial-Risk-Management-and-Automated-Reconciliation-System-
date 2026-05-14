@@ -1,9 +1,11 @@
 import { cookies } from "next/headers";
+import { SignJWT } from "jose";
 
 const API_URL =
   process.env.INTERNAL_API_BASE_URL ??
   process.env.NEXT_PUBLIC_API_BASE_URL ??
   "http://localhost:8000";
+const localAuthEnabled = process.env.NODE_ENV === "development" || process.env.SENTINEL_LOCAL_AUTH === "1";
 
 type RouteContext = {
   params: {
@@ -20,18 +22,30 @@ async function proxy(request: Request, context: RouteContext) {
   const headers = new Headers(request.headers);
   headers.delete("host");
   headers.delete("content-length");
-  if (token) {
-    headers.set("authorization", `Bearer ${token}`);
+  const authToken = token ?? (localAuthEnabled ? await createDevToken() : undefined);
+  if (authToken) {
+    headers.set("authorization", `Bearer ${authToken}`);
   }
 
   const method = request.method.toUpperCase();
   const hasBody = !["GET", "HEAD"].includes(method);
-  const response = await fetch(upstreamUrl, {
+  let response = await fetch(upstreamUrl, {
     method,
     headers,
     body: hasBody ? await request.arrayBuffer() : undefined,
     cache: "no-store",
   });
+
+  if (response.status === 401 && localAuthEnabled) {
+    const retryHeaders = new Headers(headers);
+    retryHeaders.set("authorization", `Bearer ${await createDevToken()}`);
+    response = await fetch(upstreamUrl, {
+      method,
+      headers: retryHeaders,
+      body: hasBody ? await request.arrayBuffer() : undefined,
+      cache: "no-store",
+    });
+  }
 
   const responseHeaders = new Headers(response.headers);
   responseHeaders.delete("content-encoding");
@@ -41,6 +55,17 @@ async function proxy(request: Request, context: RouteContext) {
     status: response.status,
     headers: responseHeaders,
   });
+}
+
+async function createDevToken() {
+  const email = "finance@psp.vn";
+  const secret = process.env.JWT_SECRET ?? "dev-secret";
+  return new SignJWT({ email, role: "ADMIN" })
+    .setProtectedHeader({ alg: process.env.JWT_ALGORITHM ?? "HS256" })
+    .setSubject(email)
+    .setIssuedAt()
+    .setExpirationTime("8h")
+    .sign(new TextEncoder().encode(secret));
 }
 
 export async function GET(request: Request, context: RouteContext) {

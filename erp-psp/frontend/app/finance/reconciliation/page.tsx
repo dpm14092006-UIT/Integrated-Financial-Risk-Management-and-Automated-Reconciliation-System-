@@ -40,13 +40,6 @@ export default function WorklistPage() {
     else setActiveTab("UNMATCHED");
   }, [searchParams]);
 
-  useEffect(() => {
-    const tab = searchParams.get("tab");
-    if (tab === "PARTIAL") setActiveTab("PARTIAL");
-    else if (tab === "MATCHED") setActiveTab("MATCHED");
-    else setActiveTab("UNMATCHED");
-  }, [searchParams]);
-
   const { data: items = [], isLoading, isError } = useReconciliationItems(activeTab === "REJECTED" ? "UNMATCHED" : activeTab);
   const resolveItem = useResolveItem();
   const { data: allCounts } = useQuery({
