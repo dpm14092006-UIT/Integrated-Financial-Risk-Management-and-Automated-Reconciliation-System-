@@ -4,7 +4,7 @@ import { SignJWT } from "jose";
 const AUTH_URL =
   process.env.INTERNAL_API_BASE_URL ??
   process.env.NEXT_PUBLIC_API_BASE_URL ??
-  "http://localhost:8001";
+  "http://localhost:8000";
 const localAuthEnabled = process.env.NODE_ENV === "development" || process.env.SENTINEL_LOCAL_AUTH === "1";
 
 export async function POST(request: Request) {
@@ -61,7 +61,12 @@ export async function POST(request: Request) {
 
 async function createDevToken(email: string) {
   const secret = process.env.JWT_SECRET ?? "dev-secret";
-  const role = email?.toLowerCase().includes("cfo") ? "CFO" : "ADMIN";
+  const normalizedEmail = email?.toLowerCase() ?? "";
+  const role = normalizedEmail.includes("cfo")
+    ? "CFO"
+    : normalizedEmail.includes("finance")
+      ? "FINANCE"
+      : "ADMIN";
   return new SignJWT({ email, role })
     .setProtectedHeader({ alg: process.env.JWT_ALGORITHM ?? "HS256" })
     .setSubject(email || "dev-user")

@@ -3,7 +3,7 @@ import { cookies } from "next/headers";
 const EVENTS_URL =
   process.env.INTERNAL_API_BASE_URL ??
   process.env.NEXT_PUBLIC_API_BASE_URL ??
-  "http://localhost:8001";
+  "http://localhost:8000";
 
 export async function GET() {
   const token = cookies().get("psp_token")?.value;
