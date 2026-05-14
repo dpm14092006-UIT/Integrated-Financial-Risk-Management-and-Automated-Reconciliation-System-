@@ -28,6 +28,7 @@ RUN pip install --no-cache-dir \
 COPY src ./src
 COPY bentofile.yaml .
 COPY config.yaml .
+COPY models ./models
 
 EXPOSE 3000
 

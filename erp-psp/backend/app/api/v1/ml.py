@@ -220,6 +220,142 @@ def _read_json(path: Path) -> Any:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"Invalid JSON: {path.name}") from exc
 
 
+async def _fetch_engine_json(settings: Any, path: str) -> dict[str, Any]:
+    """Proxy a GET request to the ai-engine and return parsed JSON."""
+    async with httpx.AsyncClient(timeout=5.0) as client:
+        response = await client.get(f"{settings.bentoml_url}/{path}")
+        response.raise_for_status()
+        return response.json()
+
+
+@router.get("/reports")
+async def list_reports() -> dict[str, Any]:
+    """List all available ML reports from the ai-engine."""
+    settings = get_settings()
+    try:
+        return await _fetch_engine_json(settings, "reports")
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(status_code=exc.response.status_code, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=f"AI engine unavailable: {exc}") from exc
+
+
+@router.get("/reports/validation")
+async def report_validation() -> dict[str, Any]:
+    """Validation report: confusion matrix, TP/FP/FN/TN, typology breakdown, error analysis."""
+    settings = get_settings()
+    try:
+        return await _fetch_engine_json(settings, "reports/validation")
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(status_code=exc.response.status_code, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=f"AI engine unavailable: {exc}") from exc
+
+
+@router.get("/reports/robustness")
+async def report_robustness() -> dict[str, Any]:
+    """Robustness report: OOT validation, typology stress test, adversarial evasion, subgroup performance."""
+    settings = get_settings()
+    try:
+        return await _fetch_engine_json(settings, "reports/robustness")
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(status_code=exc.response.status_code, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=f"AI engine unavailable: {exc}") from exc
+
+
+@router.get("/reports/explainability")
+async def report_explainability() -> dict[str, Any]:
+    """Explainability report: SHAP values, feature importance (built-in + permutation), per-model breakdown."""
+    settings = get_settings()
+    try:
+        return await _fetch_engine_json(settings, "reports/explainability")
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(status_code=exc.response.status_code, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=f"AI engine unavailable: {exc}") from exc
+
+
+@router.get("/reports/monitoring")
+async def report_monitoring() -> dict[str, Any]:
+    """Monitoring report: PSI per feature, score drift baseline, latency benchmarks, alert volumes."""
+    settings = get_settings()
+    try:
+        return await _fetch_engine_json(settings, "reports/monitoring")
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(status_code=exc.response.status_code, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=f"AI engine unavailable: {exc}") from exc
+
+
+@router.get("/reports/audit-trail")
+async def report_audit_trail() -> dict[str, Any]:
+    """Audit trail sample: per-transaction scoring decisions with top features and reviewer feedback schema."""
+    settings = get_settings()
+    try:
+        return await _fetch_engine_json(settings, "reports/audit-trail")
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(status_code=exc.response.status_code, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=f"AI engine unavailable: {exc}") from exc
+
+
+@router.get("/reports/regulator")
+async def report_regulator_package() -> dict[str, Any]:
+    """Full regulatory compliance package: methodology, bias/fairness, limitations, change management."""
+    settings = get_settings()
+    try:
+        return await _fetch_engine_json(settings, "reports/regulator")
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(status_code=exc.response.status_code, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=f"AI engine unavailable: {exc}") from exc
+
+
+@router.get("/reports/regulator/{doc_name}")
+async def report_regulator_doc(doc_name: str) -> dict[str, Any]:
+    """Individual regulator document. Available: methodology, bias-fairness, limitations, change-management, independent-validation, pipeline-documentation."""
+    settings = get_settings()
+    try:
+        return await _fetch_engine_json(settings, f"reports/regulator/{doc_name}")
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(status_code=exc.response.status_code, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=f"AI engine unavailable: {exc}") from exc
+
+
+@router.get("/model-card")
+async def model_card() -> dict[str, Any]:
+    """Model card for V4-20M: architecture, dataset, features, performance, limitations, fairness, monitoring policy."""
+    settings = get_settings()
+    try:
+        return await _fetch_engine_json(settings, "model-card")
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(status_code=exc.response.status_code, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=f"AI engine unavailable: {exc}") from exc
+
+
+@router.get("/reports/feature-explorer")
+async def report_feature_explorer() -> dict[str, Any]:
+    """Feature explorer: feature importance rankings, SHAP global summary, permutation importance for all 18 features."""
+    settings = get_settings()
+    try:
+        full = await _fetch_engine_json(settings, "reports/explainability")
+        return {
+            "builtin_importance": full.get("builtin_importance", {}),
+            "permutation_importance": full.get("permutation_importance", []),
+            "shap_importance": full.get("shap_importance", []),
+            "ensemble_importance": full.get("ensemble_importance", []),
+            "feature_count": full.get("feature_count"),
+            "model_version": full.get("model_version"),
+        }
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(status_code=exc.response.status_code, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=f"AI engine unavailable: {exc}") from exc
+
+
 @router.get("/training-history")
 async def training_history() -> dict[str, Any]:
     """Training history + reports packaged with the backend (lightweight, no large artifacts)."""

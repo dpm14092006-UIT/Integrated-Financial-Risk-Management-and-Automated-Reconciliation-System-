@@ -1,12 +1,35 @@
 import logging
+import json
 import os
+from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
 from src.feature_engineering import build_transaction_features
 from src.v4_runtime import V4Runtime
+
+_AI_ENGINE_ROOT = Path(__file__).resolve().parents[1]
+_REPORTS_DIR = _AI_ENGINE_ROOT / "reports" / "20m"
+
+_REPORT_FILES: dict[str, str] = {
+    "validation": "validation_report.json",
+    "robustness": "robustness_report.json",
+    "explainability": "explainability_report.json",
+    "monitoring": "monitoring_report.json",
+    "audit-trail": "audit_trail_sample.json",
+    "regulator": "regulator_package.json",
+}
+
+_REGULATOR_DOCS: dict[str, str] = {
+    "methodology": "reg_methodology.json",
+    "bias-fairness": "reg_bias_fairness.json",
+    "limitations": "reg_limitations.json",
+    "change-management": "reg_change_management.json",
+    "independent-validation": "reg_independent_validation.json",
+    "pipeline-documentation": "reg_pipeline_documentation.json",
+}
 
 
 class RiskRequest(BaseModel):
@@ -58,12 +81,17 @@ async def load_ensemble() -> None:
 
 
 @app.get("/health")
-async def health() -> dict[str, str | bool]:
-    return {
+async def health() -> dict[str, Any]:
+    payload: dict[str, Any] = {
         "status": "ok",
         "model_loaded": runtime is not None,
         "model_version": runtime.manifest.get("model_version", "heuristic-v0") if runtime is not None else "heuristic-v0",
     }
+    if runtime is not None:
+        payload["manifest"] = runtime.manifest
+        payload["threshold_config"] = _read_runtime_json("threshold_config.json")
+        payload["monitoring_config"] = _read_runtime_json("monitoring_config.json")
+    return payload
 
 
 @app.get("/")
@@ -132,3 +160,77 @@ def _heuristic_score(payload: dict[str, Any]) -> dict[str, Any]:
         "latency_ms": 0.0,
         "explanation_text": "Rule-based heuristic fallback",
     }
+
+
+def _read_report_json(filename: str) -> dict[str, Any]:
+    path = _REPORTS_DIR / filename
+    if not path.exists():
+        raise HTTPException(status_code=404, detail=f"Report not found: {filename}")
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise HTTPException(status_code=422, detail=f"Invalid JSON in report: {filename}") from exc
+
+
+@app.get("/reports")
+async def list_reports() -> dict[str, Any]:
+    available = {}
+    for name, filename in _REPORT_FILES.items():
+        path = _REPORTS_DIR / filename
+        available[name] = {"filename": filename, "exists": path.exists(), "size_bytes": path.stat().st_size if path.exists() else 0}
+    regulator_docs = {}
+    for name, filename in _REGULATOR_DOCS.items():
+        path = _REPORTS_DIR / filename
+        regulator_docs[name] = {"filename": filename, "exists": path.exists(), "size_bytes": path.stat().st_size if path.exists() else 0}
+    model_card_path = (runtime.models_dir / "model_card.json") if runtime else None
+    return {
+        "reports": available,
+        "regulator_docs": regulator_docs,
+        "model_card": {"exists": model_card_path.exists() if model_card_path else False},
+    }
+
+
+@app.get("/model-card")
+async def get_model_card() -> dict[str, Any]:
+    if runtime is None:
+        raise HTTPException(status_code=503, detail="Model not loaded")
+    path = runtime.models_dir / "model_card.json"
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="model_card.json not found")
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail="Failed to read model card") from exc
+
+
+@app.get("/reports/regulator/{doc_name}")
+async def get_regulator_doc(doc_name: str) -> dict[str, Any]:
+    if doc_name not in _REGULATOR_DOCS:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Unknown regulator doc '{doc_name}'. Available: {list(_REGULATOR_DOCS)}",
+        )
+    return _read_report_json(_REGULATOR_DOCS[doc_name])
+
+
+@app.get("/reports/{report_name}")
+async def get_report(report_name: str) -> dict[str, Any]:
+    if report_name not in _REPORT_FILES:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Unknown report '{report_name}'. Available: {list(_REPORT_FILES)}",
+        )
+    return _read_report_json(_REPORT_FILES[report_name])
+
+
+def _read_runtime_json(filename: str) -> dict[str, Any] | None:
+    if runtime is None:
+        return None
+    path = runtime.models_dir / filename
+    if not path.exists():
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        logger.exception("Failed to read runtime metadata file %s", path)
+        return None

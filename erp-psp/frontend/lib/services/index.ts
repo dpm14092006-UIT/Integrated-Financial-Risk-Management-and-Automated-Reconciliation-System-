@@ -7,6 +7,7 @@ import { ReconciliationService } from "./ReconciliationService";
 import { LedgerService } from "./LedgerService";
 import { ARService } from "./ARService";
 import { APService } from "./APService";
+import { TransactionsService } from "./TransactionsService";
 
 export { ApiError } from "./ApiClient";
 export type { UserRole, AuthUser } from "./AuthService";
@@ -35,6 +36,7 @@ export type {
 } from "./LedgerService";
 export type { Invoice, InvoiceCreate, AgingReport } from "./ARService";
 export type { Bill, BillCreate, PaymentForecast } from "./APService";
+export type { TransactionRow, TransactionListResponse, TransactionPayload } from "./TransactionsService";
 
 export const queryClient = new QueryClient({
   defaultOptions: {
@@ -52,3 +54,4 @@ export const reconciliationService = new ReconciliationService();
 export const ledgerService = new LedgerService();
 export const arService = new ARService();
 export const apService = new APService();
+export const transactionsService = new TransactionsService();

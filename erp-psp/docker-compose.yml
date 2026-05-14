@@ -41,6 +41,8 @@ services:
   ai-engine:
     build:
       context: ./ai-engine
+    environment:
+      MODEL_DIR: models/20m
     expose:
       - "3000"
     healthcheck:

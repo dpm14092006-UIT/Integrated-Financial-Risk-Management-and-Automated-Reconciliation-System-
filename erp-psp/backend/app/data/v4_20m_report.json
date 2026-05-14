@@ -1,7 +1,7 @@
 {
   "report_title": "V4-20M Model Performance Report — AML Fraud Detection",
   "report_date": "2026-05-13",
-  "model_version": "ibm-v4.0-20M",
+  "model_version": "ibm-v4.0",
   "status": "PRODUCTION — BEST MODEL",
   "executive_summary": {
     "conclusion": "V4-20M đạt AUC-ROC 0.9908, phát hiện 78% giao dịch gian lận với 40% precision. Vượt xa v3 baseline (+19.7% AUC, +3944% F1).",

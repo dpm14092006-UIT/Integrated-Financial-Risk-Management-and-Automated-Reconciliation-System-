@@ -24,6 +24,9 @@ interface DataTableProps<T> {
   onRowClick?: (row: T) => void;
   enableSearch?: boolean;
   enableColumnVisibility?: boolean;
+  enablePagination?: boolean;
+  initialPageSize?: number;
+  pageSizeOptions?: number[];
   theme?: "light" | "dark";
   searchPlaceholder?: string;
 }
@@ -35,6 +38,9 @@ export default function DataTable<T>({
   onRowClick,
   enableSearch = true,
   enableColumnVisibility = true,
+  enablePagination = true,
+  initialPageSize = 20,
+  pageSizeOptions = [20, 50, 100],
   theme = "light",
   searchPlaceholder = "Tìm kiếm...",
 }: DataTableProps<T>) {
@@ -54,9 +60,9 @@ export default function DataTable<T>({
     getCoreRowModel: getCoreRowModel(),
     getSortedRowModel: getSortedRowModel(),
     getFilteredRowModel: getFilteredRowModel(),
-    getPaginationRowModel: getPaginationRowModel(),
+    ...(enablePagination ? { getPaginationRowModel: getPaginationRowModel() } : {}),
     globalFilterFn: "includesString",
-    initialState: { pagination: { pageSize: 20 } },
+    initialState: { pagination: { pageSize: initialPageSize } },
   });
 
   const skeletonRows = useMemo(() => Array.from({ length: 8 }), []);
@@ -181,33 +187,35 @@ export default function DataTable<T>({
         </table>
       </div>
 
-      <div className={cn("px-3 py-2 border-t flex items-center gap-2 text-[10px]", border, dark ? "text-cfo-text2" : "text-fin-text2")}>
-        <select
-          value={table.getState().pagination.pageSize}
-          onChange={(event) => table.setPageSize(Number(event.target.value))}
-          className={cn(
-            "rounded-sm border px-2 py-1 font-mono text-[10px]",
-            dark ? "bg-cfo-bg0 border-cfo-border text-cfo-text1" : "bg-fin-bg0 border-fin-border text-fin-text1"
-          )}
-        >
-          {[20, 50, 100].map((pageSize) => (
-            <option key={pageSize} value={pageSize}>
-              {pageSize}/trang
-            </option>
-          ))}
-        </select>
-        <div className="ml-auto flex items-center gap-2">
-          <Button theme={dark ? "dark" : "light"} size="sm" variant="secondary" onClick={() => table.previousPage()} disabled={!table.getCanPreviousPage()}>
-            Trước
-          </Button>
-          <span className="tabular-nums">
-            {table.getState().pagination.pageIndex + 1}/{table.getPageCount() || 1}
-          </span>
-          <Button theme={dark ? "dark" : "light"} size="sm" variant="secondary" onClick={() => table.nextPage()} disabled={!table.getCanNextPage()}>
-            Sau
-          </Button>
+      {enablePagination && (
+        <div className={cn("px-3 py-2 border-t flex items-center gap-2 text-[10px]", border, dark ? "text-cfo-text2" : "text-fin-text2")}>
+          <select
+            value={table.getState().pagination.pageSize}
+            onChange={(event) => table.setPageSize(Number(event.target.value))}
+            className={cn(
+              "rounded-sm border px-2 py-1 font-mono text-[10px]",
+              dark ? "bg-cfo-bg0 border-cfo-border text-cfo-text1" : "bg-fin-bg0 border-fin-border text-fin-text1"
+            )}
+          >
+            {pageSizeOptions.map((pageSize) => (
+              <option key={pageSize} value={pageSize}>
+                {pageSize}/trang
+              </option>
+            ))}
+          </select>
+          <div className="ml-auto flex items-center gap-2">
+            <Button theme={dark ? "dark" : "light"} size="sm" variant="secondary" onClick={() => table.previousPage()} disabled={!table.getCanPreviousPage()}>
+              Trước
+            </Button>
+            <span className="tabular-nums">
+              {table.getState().pagination.pageIndex + 1}/{table.getPageCount() || 1}
+            </span>
+            <Button theme={dark ? "dark" : "light"} size="sm" variant="secondary" onClick={() => table.nextPage()} disabled={!table.getCanNextPage()}>
+              Sau
+            </Button>
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }

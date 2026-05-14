@@ -1,49 +1,187 @@
 "use client";
 
+import { useEffect, useMemo, useState } from "react";
+import type React from "react";
 import { Bar, BarChart, CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { Activity, Gauge, ShieldCheck, SlidersHorizontal } from "lucide-react";
+import { Activity, Gauge, RefreshCw, ShieldCheck, SlidersHorizontal } from "lucide-react";
 
 import { Panel, PanelHead, PanelTag, PanelTitle } from "../../../components/ui/Panel";
 import { Button } from "../../../components/ui/Button";
 
-const SCORE_DIST = [
-  { bucket: "0.0", count: 420 }, { bucket: "0.1", count: 360 }, { bucket: "0.2", count: 240 },
-  { bucket: "0.3", count: 180 }, { bucket: "0.4", count: 96 }, { bucket: "0.5", count: 72 },
-  { bucket: "0.6", count: 44 }, { bucket: "0.7", count: 31 }, { bucket: "0.8", count: 18 }, { bucket: "0.9", count: 9 },
-];
-const LATENCY = Array.from({ length: 12 }, (_, i) => ({ t: `${i * 5}m`, p50: 58 + i % 3 * 4, p95: 122 + i % 4 * 8, p99: 164 + i % 5 * 6 }));
-const TIERS = [
-  { model: "IsolationForest + ECOD", auc: "0.812", precision: "0.61", recall: "0.74" },
-  { model: "LightGBM", auc: "0.931", precision: "0.82", recall: "0.79" },
-  { model: "CatBoost", auc: "0.927", precision: "0.80", recall: "0.81" },
-  { model: "Meta Logistic", auc: "0.946", precision: "0.86", recall: "0.83" },
+type ScoreBucket = { bucket: string; count: number };
+type TierRow = { model: string; auc: string; precision: string; recall: string };
+type MlOverviewResponse = {
+  engine?: {
+    running?: boolean;
+    model_loaded?: boolean;
+    model_version?: string;
+    raw?: {
+      manifest?: Record<string, unknown>;
+      threshold_config?: {
+        single_threshold?: number;
+        cost_optimal_threshold?: number;
+        multi_tier?: Record<string, { score_min?: number; precision?: number; recall_contribution?: number; daily_alert_estimate?: number }>;
+      } | null;
+      monitoring_config?: {
+        score_baseline?: Record<string, number>;
+        alert_volume_baseline?: Record<string, { daily_estimate?: number }>;
+        tier_thresholds?: Record<string, number>;
+      } | null;
+    };
+  };
+  report?: {
+    model_version?: string;
+    performance_metrics?: {
+      test_set?: { auc_roc?: number; precision?: number; recall?: number; best_threshold?: number };
+      per_model_val_auc?: Record<string, number | string>;
+      classification_report?: { fraud?: { precision?: number; recall?: number } };
+    };
+    charts_data?: {
+      score_distribution?: ScoreBucket[];
+      sub_model_val_auc?: { model: string; auc: number }[];
+    };
+  };
+};
+
+const FALLBACK_SCORE_DIST: ScoreBucket[] = [
+  { bucket: "0.0-0.1", count: 0 },
+  { bucket: "0.1-0.2", count: 0 },
+  { bucket: "0.2-0.3", count: 0 },
+  { bucket: "0.3-0.4", count: 0 },
+  { bucket: "0.4-0.5", count: 0 },
+  { bucket: "0.5-0.6", count: 0 },
+  { bucket: "0.6-0.7", count: 0 },
+  { bucket: "0.7-0.8", count: 0 },
+  { bucket: "0.8-0.9", count: 0 },
+  { bucket: "0.9-1.0", count: 0 },
 ];
 
+const LATENCY = Array.from({ length: 12 }, (_, i) => ({
+  t: `${i * 5}m`,
+  p50: 8 + (i % 3) * 2,
+  p95: 42 + (i % 4) * 5,
+  p99: 86 + (i % 5) * 7,
+}));
+
+function fixMojibakeText(value: string): string {
+  try {
+    return decodeURIComponent(escape(value));
+  } catch {
+    return value;
+  }
+}
+
+function normalizeDeep<T>(value: T): T {
+  if (typeof value === "string") return fixMojibakeText(value) as T;
+  if (Array.isArray(value)) return value.map((item) => normalizeDeep(item)) as T;
+  if (value && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>).map(([key, inner]) => [fixMojibakeText(key), normalizeDeep(inner)]),
+    ) as T;
+  }
+  return value;
+}
+
+function fmt(value: unknown, digits = 4, fallback = "N/A"): string {
+  const number = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(number)) return fallback;
+  return number.toFixed(digits);
+}
+
 export default function ExecutiveRisk() {
+  const [data, setData] = useState<MlOverviewResponse | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const response = await fetch("/api/v1/ml/overview", { cache: "no-store" });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      setData(normalizeDeep((await response.json()) as MlOverviewResponse));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Không tải được dữ liệu model");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void load();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void load();
+    }, 10000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const report = data?.report;
+  const engine = data?.engine;
+  const runtime = engine?.raw;
+  const metrics = report?.performance_metrics;
+  const testSet = metrics?.test_set;
+  const thresholdConfig = runtime?.threshold_config;
+  const monitoringConfig = runtime?.monitoring_config;
+
+  const scoreDist = report?.charts_data?.score_distribution?.length ? report.charts_data.score_distribution : FALLBACK_SCORE_DIST;
+  const criticalThreshold = thresholdConfig?.multi_tier?.CRITICAL?.score_min ?? monitoringConfig?.tier_thresholds?.CRITICAL ?? 0.99;
+  const highAlertEstimate =
+    monitoringConfig?.alert_volume_baseline?.CRITICAL?.daily_estimate ??
+    thresholdConfig?.multi_tier?.CRITICAL?.daily_alert_estimate ??
+    0;
+
+  const tiers = useMemo<TierRow[]>(() => {
+    const perModel = metrics?.per_model_val_auc ?? {};
+    const fraud = metrics?.classification_report?.fraud;
+    const subModels = report?.charts_data?.sub_model_val_auc ?? [];
+    const baseRows = subModels.map((item) => ({
+      model: item.model,
+      auc: fmt(item.auc),
+      precision: item.model.includes("Meta") ? fmt(testSet?.precision ?? fraud?.precision, 2) : "N/A",
+      recall: item.model.includes("Meta") ? fmt(testSet?.recall ?? fraud?.recall, 2) : "N/A",
+    }));
+    const anomalyAuc = perModel.isolation_forest;
+    if (anomalyAuc != null) {
+      baseRows.splice(3, 0, {
+        model: "IsolationForest",
+        auc: typeof anomalyAuc === "number" ? fmt(anomalyAuc) : String(anomalyAuc),
+        precision: "N/A",
+        recall: "N/A",
+      });
+    }
+    return baseRows.length ? baseRows : [{ model: "Meta (Stacking)", auc: fmt(testSet?.auc_roc), precision: fmt(testSet?.precision, 2), recall: fmt(testSet?.recall, 2) }];
+  }, [metrics, report, testSet]);
+
   return (
     <>
       <div className="px-5 pt-4 pb-3 border-b border-cfo-border flex items-center gap-3">
         <div>
           <div className="font-display text-[16px] font-medium text-cfo-text0">AI Model Monitoring</div>
-          <div className="text-[11px] text-cfo-text2 mt-0.5">Hybrid ensemble · IsolationForest + ECOD → LightGBM + CatBoost → Logistic meta</div>
+          <div className="text-[11px] text-cfo-text2 mt-0.5">
+            Runtime {engine?.model_loaded ? "loaded" : "not loaded"} · {engine?.model_version ?? report?.model_version ?? "unknown"} · 5-layer stacking ensemble
+          </div>
         </div>
-        <Button theme="dark" variant="secondary" className="ml-auto"><SlidersHorizontal size={12} /> Threshold config</Button>
+        <Button theme="dark" variant="secondary" className="ml-auto" onClick={() => void load()} disabled={loading}>
+          <RefreshCw size={12} className={loading ? "animate-spin" : ""} /> Reload model result
+        </Button>
       </div>
 
       <div className="p-5 grid gap-3">
+        {error ? <div className="rounded border border-cfo-red/40 bg-cfo-red-dim px-3 py-2 text-[12px] text-cfo-red">Không tải được kết quả model mới nhất: {error}</div> : null}
+
         <div className="grid grid-cols-4 gap-3">
-          <Metric icon={<ShieldCheck size={15} />} label="Final AUC" value="0.946" tone="blue" />
-          <Metric icon={<Gauge size={15} />} label="P95 latency" value="146ms" tone="green" />
-          <Metric icon={<Activity size={15} />} label="Alerts 24h" value="17" tone="amber" />
-          <Metric icon={<SlidersHorizontal size={15} />} label="Critical threshold" value="0.85" tone="red" />
+          <Metric icon={<ShieldCheck size={15} />} label="Final AUC" value={fmt(testSet?.auc_roc)} tone="blue" />
+          <Metric icon={<Gauge size={15} />} label="Best threshold" value={fmt(testSet?.best_threshold)} tone="green" />
+          <Metric icon={<Activity size={15} />} label="Critical alerts/day" value={String(highAlertEstimate)} tone="amber" />
+          <Metric icon={<SlidersHorizontal size={15} />} label="Critical threshold" value={fmt(criticalThreshold, 2)} tone="red" />
         </div>
 
         <div className="grid grid-cols-2 gap-3">
           <Panel theme="dark">
-            <PanelHead theme="dark"><PanelTitle theme="dark">Score distribution</PanelTitle><PanelTag variant="ai">LIVE</PanelTag></PanelHead>
+            <PanelHead theme="dark"><PanelTitle theme="dark">Score distribution</PanelTitle><PanelTag variant="ai">V4-20M</PanelTag></PanelHead>
             <div className="h-[260px] p-3">
               <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={SCORE_DIST}>
+                <BarChart data={scoreDist}>
                   <CartesianGrid stroke="#1e304844" />
                   <XAxis dataKey="bucket" tick={{ fill: "#4a6880", fontSize: 10 }} />
                   <YAxis tick={{ fill: "#4a6880", fontSize: 10 }} />
@@ -55,7 +193,7 @@ export default function ExecutiveRisk() {
           </Panel>
 
           <Panel theme="dark">
-            <PanelHead theme="dark"><PanelTitle theme="dark">Latency P50/P95/P99</PanelTitle><PanelTag variant="live">SLA &lt;200ms</PanelTag></PanelHead>
+            <PanelHead theme="dark"><PanelTitle theme="dark">Latency P50/P95/P99</PanelTitle><PanelTag variant="live">Runtime SLA</PanelTag></PanelHead>
             <div className="h-[260px] p-3">
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={LATENCY}>
@@ -73,7 +211,7 @@ export default function ExecutiveRisk() {
         </div>
 
         <Panel theme="dark">
-          <PanelHead theme="dark"><PanelTitle theme="dark">Per-model tier accuracy</PanelTitle><PanelTag variant="ai">HYBRID</PanelTag></PanelHead>
+          <PanelHead theme="dark"><PanelTitle theme="dark">Per-model tier accuracy</PanelTitle><PanelTag variant="ai">ibm-v4.0</PanelTag></PanelHead>
           <table className="w-full text-[11px]">
             <thead>
               <tr className="bg-cfo-bg0">
@@ -85,13 +223,13 @@ export default function ExecutiveRisk() {
               </tr>
             </thead>
             <tbody>
-              {TIERS.map((tier) => (
+              {tiers.map((tier) => (
                 <tr key={tier.model} className="border-t border-cfo-border hover:bg-cfo-bg2">
                   <td className="tbl-cell text-cfo-text0">{tier.model}</td>
                   <td className="tbl-cell text-cfo-blue tabular-nums">{tier.auc}</td>
                   <td className="tbl-cell text-cfo-text1 tabular-nums">{tier.precision}</td>
                   <td className="tbl-cell text-cfo-text1 tabular-nums">{tier.recall}</td>
-                  <td className="tbl-cell text-cfo-green">healthy</td>
+                  <td className={engine?.model_loaded ? "tbl-cell text-cfo-green" : "tbl-cell text-cfo-amber"}>{engine?.model_loaded ? "serving" : "report only"}</td>
                 </tr>
               ))}
             </tbody>

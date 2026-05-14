@@ -22,6 +22,7 @@ const NAV = [
     grp: "Sổ cái · GL",
     items: [
       { k: "gl", ic: "☰", label: "Bút toán", href: "/finance/dashboard" },
+      { k: "txns", ic: "≋", label: "Giao dịch", href: "/finance/transactions" },
       { k: "coa", ic: "⛯", label: "Cây tài khoản", href: "/finance/master-data?tab=accounts" },
       { k: "periods", ic: "⊾", label: "Kỳ kế toán", href: "/finance/dashboard?tab=fiscal-periods", bdg: "01/26", bd: "info" },
       { k: "fa", ic: "⛁", label: "Tài sản cố định", href: "/finance/master-data?tab=fixed-assets" },
@@ -64,7 +65,7 @@ const NAV = [
 
 function getActiveKey(pathname: string, tab: string | null): string {
   if (pathname === "/finance/reconciliation/dashboard") return "dashboard";
-  if (pathname === "/finance/reconciliation/import") return "import";
+  if (pathname === "/finance/reconciliation/import") return tab === "sources" || tab === "1" ? "sources" : "import";
   if (pathname === "/finance/reconciliation/manual-match") return "manual";
   if (pathname === "/finance/reconciliation/rules") return "rules";
   if (pathname === "/finance/reconciliation/runs") return "runs";
@@ -82,6 +83,7 @@ function getActiveKey(pathname: string, tab: string | null): string {
     if (tab === "users") return "users";
     return "master";
   }
+  if (pathname === "/finance/transactions") return "txns";
   if (pathname.startsWith("/finance/ar")) return "ar";
   if (pathname.startsWith("/finance/ap")) return "ap";
   if (pathname.startsWith("/finance/cash") || pathname.startsWith("/executive/liquidity")) return "treasury";
@@ -102,7 +104,10 @@ function getCrumb(pathname: string, tab: string | null): string[] {
     if (tab === "MATCHED") return ["Đối soát", "Đã khớp"];
     return ["Đối soát", "Worklist"];
   }
-  if (pathname === "/finance/reconciliation/import") return ["Nhập liệu", "Import sao kê"];
+  if (pathname === "/finance/reconciliation/import") {
+    if (tab === "sources" || tab === "1") return ["Nhập liệu", "Nguồn dữ liệu"];
+    return ["Nhập liệu", "Import sao kê"];
+  }
   if (pathname === "/finance/reconciliation/manual-match") return ["Đối soát", "Khớp thủ công"];
   if (pathname === "/finance/reconciliation/rules") return ["Nhập liệu", "Bộ luật khớp"];
   if (pathname === "/finance/reconciliation/runs") return ["Lịch sử", "Phiên chạy"];
@@ -120,6 +125,7 @@ function getCrumb(pathname: string, tab: string | null): string[] {
     if (tab === "users") return ["Cấu hình", "Người dùng & RBAC"];
     return ["Hệ thống", "Master data"];
   }
+  if (pathname === "/finance/transactions") return ["Sổ cái", "Giao dịch"];
   if (pathname.startsWith("/finance/ar")) return ["AR · AP", "Phải thu", "Aging"];
   if (pathname.startsWith("/finance/ap")) return ["AR · AP", "Phải trả", "Payment forecast"];
   if (pathname.startsWith("/finance/cash")) return ["Ngân quỹ", "Cash"];
@@ -288,7 +294,7 @@ export function ReconShell({
 }) {
   const pathname = usePathname();
   const searchParams = useSearchParams();
-  const tab = searchParams.get("tab");
+  const tab = searchParams.get("tab") ?? (searchParams.get("sources") ? "sources" : null);
   const active = getActiveKey(pathname, tab);
   const crumb = crumbOverride ?? getCrumb(pathname, tab);
 

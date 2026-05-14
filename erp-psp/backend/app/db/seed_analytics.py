@@ -121,6 +121,85 @@ def _risk_level(score: float) -> str:
     return "CRITICAL"
 
 
+def ensure_min_transactions(conn: duckdb.DuckDBPyConnection, target: int = 5000) -> int:
+    """Ensure `transactions` has at least `target` rows. Returns inserted rows."""
+    current = int(conn.execute("SELECT COUNT(*) FROM transactions").fetchone()[0] or 0)
+    if current >= target:
+        return 0
+
+    to_add = target - current
+    _seed_transactions_only(conn, to_add)
+    return to_add
+
+
+def _seed_transactions_only(conn: duckdb.DuckDBPyConnection, count: int) -> None:
+    if count <= 0:
+        return
+
+    existing = conn.execute(
+        """
+        SELECT
+          COALESCE(MAX(CAST(REGEXP_EXTRACT(txn_ref, 'PSP-([0-9]+)$', 1) AS BIGINT)), 0)
+        FROM transactions
+        WHERE txn_ref LIKE 'PSP-%'
+        """
+    ).fetchone()[0]
+    start_idx = int(existing or 0) + 1
+
+    currencies = ["VND", "USD", "USDT"]
+    channels = ["FIAT", "EWALLET", "CRYPTO"]
+    directions = ["INBOUND", "OUTBOUND"]
+    banks = ["VCB", "CTB", "TCB", "BIDV", "ACB", "VPB", "BINANCE"]
+    merchant_codes = [m[0] for m in MERCHANTS]
+
+    for offset in range(count):
+        idx = start_idx + offset
+        txn_ref = f"PSP-{idx:07d}"
+        d = _random_date(START_DATE, END_DATE)
+        ts = _ts(d)
+        currency = random.choices(currencies, weights=[0.86, 0.11, 0.03], k=1)[0]
+        channel = "CRYPTO" if currency == "USDT" else random.choices(channels, weights=[0.62, 0.35, 0.03], k=1)[0]
+        direction = random.choice(directions)
+        amount = _amount_vnd()
+        if currency == "USD":
+            amount = max(1.0, amount / 25_000.0)
+        elif currency == "USDT":
+            amount = max(1.0, amount / 24_000.0)
+
+        conn.execute(
+            """
+            INSERT INTO transactions (
+              id, txn_ref, txn_date, value_date, amount, currency,
+              channel, direction, txn_type,
+              original_txn_ref, counterparty_bank, counterparty_account, merchant_code,
+              transaction_status, ledger_status, risk_status, workflow_status, compliance_status,
+              classification, pre_screen_result, risk_score, risk_reason_codes,
+              sla_deadline, assigned_to, raw_payload, created_at
+            )
+            VALUES (
+              uuid(), ?, ?, ?, ?, ?,
+              ?, ?, 'NORMAL',
+              NULL, ?, ?, ?,
+              'RECEIVED', 'NONE', 'UNSCORED', 'NONE', 'NOT_APPLICABLE',
+              NULL, NULL, NULL, NULL,
+              NULL, NULL, NULL, CURRENT_TIMESTAMP
+            )
+            """,
+            [
+                txn_ref,
+                ts,
+                d,
+                float(amount),
+                currency,
+                channel,
+                direction,
+                random.choice(banks),
+                f"{random.randint(10**9, 10**10 - 1)}",
+                random.choice(merchant_codes),
+            ],
+        )
+
+
 # ──────────────────────────────────────────────────────────────────────────────
 # FX Rates
 # ──────────────────────────────────────────────────────────────────────────────

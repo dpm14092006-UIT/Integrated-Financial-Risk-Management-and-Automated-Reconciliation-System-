@@ -1,6 +1,6 @@
 {
   "tên_dự_án": "ERP-PSP AI Engine — Lịch sử mô hình phát hiện gian lận (AML)",
-  "cập_nhật_lần_cuối": "2026-05-12",
+  "cập_nhật_lần_cuối": "2026-05-14",
   "tác_giả": "ERP-PSP Team",
   "mô_tả": "Tài liệu chi tiết từng phiên bản mô hình AI, công nghệ sử dụng, hiệu năng và lý do nâng cấp",
   "phiên_bản": [
@@ -606,6 +606,6 @@
       "MEDIUM": "24 giờ",
       "LOW": "72 giờ"
     },
-    "gap_hiện_tại": "Model v4 (models/14m/*.joblib) chưa được kết nối vào service.py (đang dùng artifacts/*.pkl format cũ)"
+    "gap_hiện_tại": "Model V4 đã được đóng gói trong models_v4_archive.tar.gz và đang được load trên AI Engine qua MODEL_DIR=models (catboost_model.cbm, histgb_model.joblib, extra_trees_model.joblib, anomaly_detector.joblib, meta_model.joblib, manifest.json)."
   }
 }
