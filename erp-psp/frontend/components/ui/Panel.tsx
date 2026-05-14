@@ -1,5 +1,6 @@
 "use client";
 
+import { memo } from "react";
 import { cn } from "../../lib/cn";
 
 interface PanelProps {
@@ -8,13 +9,13 @@ interface PanelProps {
   children: React.ReactNode;
 }
 
-export function Panel({ theme = "light", className, children }: PanelProps) {
+export const Panel = memo(function Panel({ theme = "light", className, children }: PanelProps) {
   const base =
     theme === "dark"
-      ? "bg-cfo-bg1 border border-cfo-border rounded"
+      ? "panel-finance bg-cfo-bg1 border border-cfo-border rounded"
       : "bg-fin-bg1 border border-fin-border rounded";
   return <div className={cn(base, "overflow-hidden", className)}>{children}</div>;
-}
+});
 
 interface PanelHeadProps {
   theme?: "light" | "dark";

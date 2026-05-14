@@ -10,6 +10,7 @@ import {
   useResolveItem,
   type ReconciliationItem,
 } from "../../../hooks/useReconciliation";
+import { PartialMatchModal } from "../../../components/finance/PartialMatchModal";
 import { reconciliationService } from "../../../lib/services";
 import { formatVND, formatUSD } from "../../../lib/formatters";
 
@@ -30,6 +31,7 @@ export default function WorklistPage() {
   const [bankFilter, setBankFilter] = useState("Tất cả · 3");
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [matchingId, setMatchingId] = useState<string | null>(null);
+  const [openedItem, setOpenedItem] = useState<ReconciliationItem | null>(null);
 
   useEffect(() => {
     const tab = searchParams.get("tab");
@@ -93,8 +95,24 @@ export default function WorklistPage() {
     item.match_type === "PARTIAL" ? "accept" : "manual"
   );
 
+  const openItem = useCallback((item: ReconciliationItem) => {
+    setOpenedItem(item);
+  }, []);
+
+  const closeOpenedItem = useCallback(() => {
+    setOpenedItem(null);
+  }, []);
+
+  const openManualMatch = useCallback((item: ReconciliationItem) => {
+    router.push(`/finance/reconciliation/manual-match?focus=${item.id}`);
+  }, [router]);
+
   async function matchItem(item: ReconciliationItem) {
     if (item.match_type !== "PARTIAL" && item.match_type !== "UNMATCHED") return;
+    if (item.match_type === "UNMATCHED") {
+      openManualMatch(item);
+      return;
+    }
     setMatchingId(item.id);
     try {
       await resolveItem.mutateAsync({
@@ -327,16 +345,18 @@ export default function WorklistPage() {
                       <div className="r gap-2">
                         <button
                           className="bt xs"
-                          onClick={() => router.push(`/finance/reconciliation/${item.id}`)}
+                          type="button"
+                          onClick={() => openItem(item)}
                         >
                           Mở
                         </button>
                         {canMatch && (
                           <button
                             className="bt xs green"
+                            type="button"
                             onClick={() => matchItem(item)}
                             disabled={resolveItem.isPending}
-                            title={isUnmatched ? "Chuyển mục này sang hàng đợi khớp thủ công" : "Chấp nhận partial match"}
+                            title={isUnmatched ? "Mở màn hình khớp thủ công cho mục này" : "Chấp nhận partial match"}
                           >
                             {isMatching ? "Đang..." : "Khớp"}
                           </button>
@@ -387,6 +407,17 @@ export default function WorklistPage() {
           </div>
         )}
       </div>
+      {openedItem && (
+        openedItem.match_type === "PARTIAL" ? (
+          <PartialMatchModal item={openedItem} onClose={closeOpenedItem} />
+        ) : (
+          <UnmatchedItemModal
+            item={openedItem}
+            onClose={closeOpenedItem}
+            onManualMatch={() => openManualMatch(openedItem)}
+          />
+        )
+      )}
     </>
   );
 }
@@ -447,4 +478,64 @@ function ClientDate() {
   const [d, setD] = useState("");
   useEffect(() => { setD(new Date().toLocaleDateString("vi-VN")); }, []);
   return <>{d}</>;
+}
+
+function UnmatchedItemModal({
+  item,
+  onClose,
+  onManualMatch,
+}: {
+  item: ReconciliationItem;
+  onClose: () => void;
+  onManualMatch: () => void;
+}) {
+  const amount = item.amount == null
+    ? "—"
+    : item.currency === "USD"
+      ? formatUSD(Number(item.amount))
+      : formatVND(Number(item.amount));
+
+  return (
+    <div className="fixed inset-0 z-50 grid place-items-center bg-black/50 p-6" onClick={onClose}>
+      <div
+        className="pn"
+        style={{ width: "min(520px, 100%)", maxHeight: "calc(100vh - 48px)", overflow: "auto" }}
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div className="pn-h">
+          <div className="pn-t">Chi tiết Worklist</div>
+          <span className="pn-st">UNMATCHED</span>
+          <div className="pn-act">
+            <button className="bt xs ghost" type="button" onClick={onClose}>Đóng</button>
+          </div>
+        </div>
+        <div style={{ padding: 16, display: "grid", gap: 12 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 10 }}>
+            <DetailCell label="Ref" value={item.txn_ref ?? item.transaction_id ?? item.id} />
+            <DetailCell label="Ngân hàng" value={item.bank ?? "—"} />
+            <DetailCell label="Ngày" value={item.date ?? "—"} />
+            <DetailCell label="Số tiền" value={amount} />
+          </div>
+          <DetailCell label="Mô tả" value={item.description ?? "Không có mô tả"} />
+          <DetailCell
+            label="Lý do"
+            value={item.difference_reason ?? "Chưa tìm thấy bản ghi sao kê hoặc candidate phù hợp để auto-match"}
+          />
+          <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+            <button className="bt xs" type="button" onClick={onClose}>Để sau</button>
+            <button className="bt xs green" type="button" onClick={onManualMatch}>Mở khớp thủ công</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function DetailCell({ label, value }: { label: string; value: string }) {
+  return (
+    <div style={{ display: "grid", gap: 4 }}>
+      <span style={{ fontSize: 10, color: "var(--t3)", letterSpacing: ".05em", textTransform: "uppercase" }}>{label}</span>
+      <span style={{ fontSize: 12, color: "var(--t0)", lineHeight: 1.5 }}>{value}</span>
+    </div>
+  );
 }
