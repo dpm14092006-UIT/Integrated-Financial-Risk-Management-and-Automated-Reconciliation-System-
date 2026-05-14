@@ -1,0 +1,359 @@
+{
+  "report_type": "P1 Robustness Testing — V4-20M",
+  "model_version": "ibm-v4.0",
+  "generated_at": "2026-05-14T12:23:23.254623",
+  "elapsed_seconds": 50.6,
+  "sample_size": 80000,
+  "typology_stress_test": {
+    "Smurfing": {
+      "n_total": 6752,
+      "n_fraud": 4,
+      "recall": 1.0,
+      "precision": 1.0,
+      "fn_rate": 0.0,
+      "nhận_xét": "✓ Model tốt với Smurfing (FN rate 0.0%)"
+    },
+    "Structuring": {
+      "n_total": 1,
+      "n_fraud": 0,
+      "recall": null,
+      "fn_rate": null
+    },
+    "Layering": {
+      "n_total": 0,
+      "n_fraud": 0,
+      "recall": null,
+      "fn_rate": null
+    },
+    "Round-tripping": {
+      "n_total": 77,
+      "n_fraud": 21,
+      "recall": 1.0,
+      "precision": 0.6,
+      "fn_rate": 0.0,
+      "nhận_xét": "✓ Model tốt với Round-tripping (FN rate 0.0%)"
+    },
+    "Fan-in/Fan-out": {
+      "n_total": 875,
+      "n_fraud": 21,
+      "recall": 1.0,
+      "precision": 1.0,
+      "fn_rate": 0.0,
+      "nhận_xét": "✓ Model tốt với Fan-in/Fan-out (FN rate 0.0%)"
+    }
+  },
+  "adversarial_test": {
+    "n_fraud_tested": 917,
+    "baseline_caught": 577,
+    "attacks": {
+      "split_amount_50pct": {
+        "description": "Chia nhỏ amount 50%",
+        "baseline_caught": 577,
+        "after_caught": 342,
+        "evaded": 235,
+        "evasion_rate": 0.4073,
+        "mean_score_drop": 0.1064,
+        "robust": false
+      },
+      "reduce_velocity_70pct": {
+        "description": "Giảm velocity 70%",
+        "baseline_caught": 577,
+        "after_caught": 27,
+        "evaded": 550,
+        "evasion_rate": 0.9532,
+        "mean_score_drop": 0.4635,
+        "robust": false
+      },
+      "mimic_legit": {
+        "description": "Mimic legit behavior",
+        "baseline_caught": 577,
+        "after_caught": 384,
+        "evaded": 193,
+        "evasion_rate": 0.3345,
+        "mean_score_drop": 0.0658,
+        "robust": false
+      },
+      "remove_circular": {
+        "description": "Remove circular flag",
+        "baseline_caught": 577,
+        "after_caught": 105,
+        "evaded": 472,
+        "evasion_rate": 0.818,
+        "mean_score_drop": 0.4938,
+        "robust": false
+      },
+      "full_combined_evasion": {
+        "description": "Full combined evasion",
+        "baseline_caught": 577,
+        "after_caught": 13,
+        "evaded": 564,
+        "evasion_rate": 0.9775,
+        "mean_score_drop": 0.6173,
+        "robust": false
+      }
+    },
+    "summary": "Adversarial test mô phỏng evasion strategies. Full combined evasion có evasion rate cao nhất — cần monitoring velocity + zscore trong production."
+  },
+  "subgroup_performance": {
+    "amount_bucket_amt_0-20pct": {
+      "n": 16001,
+      "n_fraud": 14,
+      "fraud_rate": 0.0009,
+      "auc": 0.9952,
+      "pr_auc": 0.2125,
+      "precision": 0.1458,
+      "recall": 0.5,
+      "f1": 0.2258,
+      "alert_volume": 48
+    },
+    "amount_bucket_amt_20-40pct": {
+      "n": 16001,
+      "n_fraud": 28,
+      "fraud_rate": 0.0017,
+      "auc": 0.9943,
+      "pr_auc": 0.2252,
+      "precision": 0.1846,
+      "recall": 0.4286,
+      "f1": 0.2581,
+      "alert_volume": 65
+    },
+    "amount_bucket_amt_40-60pct": {
+      "n": 16001,
+      "n_fraud": 100,
+      "fraud_rate": 0.0062,
+      "auc": 0.9857,
+      "pr_auc": 0.2026,
+      "precision": 0.2013,
+      "recall": 0.61,
+      "f1": 0.3027,
+      "alert_volume": 303
+    },
+    "amount_bucket_amt_60-80pct": {
+      "n": 16000,
+      "n_fraud": 499,
+      "fraud_rate": 0.0312,
+      "auc": 0.9825,
+      "pr_auc": 0.5264,
+      "precision": 0.4895,
+      "recall": 0.7916,
+      "f1": 0.6049,
+      "alert_volume": 807
+    },
+    "amount_bucket_amt_80-100pct": {
+      "n": 16000,
+      "n_fraud": 276,
+      "fraud_rate": 0.0173,
+      "auc": 0.9898,
+      "pr_auc": 0.5716,
+      "precision": 0.4553,
+      "recall": 0.8478,
+      "f1": 0.5924,
+      "alert_volume": 514
+    },
+    "channel_standard_channel": {
+      "n": 78183,
+      "n_fraud": 916,
+      "fraud_rate": 0.0117,
+      "auc": 0.991,
+      "pr_auc": 0.4814,
+      "precision": 0.418,
+      "recall": 0.774,
+      "f1": 0.5429,
+      "alert_volume": 1696
+    },
+    "channel_high_risk_channel": null,
+    "border_domestic": {
+      "n": 2394,
+      "n_fraud": 11,
+      "fraud_rate": 0.0046,
+      "auc": 0.9443,
+      "pr_auc": 0.8456,
+      "precision": 1.0,
+      "recall": 0.7273,
+      "f1": 0.8421,
+      "alert_volume": 8
+    },
+    "border_cross_border": {
+      "n": 77606,
+      "n_fraud": 906,
+      "fraud_rate": 0.0117,
+      "auc": 0.9907,
+      "pr_auc": 0.4605,
+      "precision": 0.4054,
+      "recall": 0.7737,
+      "f1": 0.5321,
+      "alert_volume": 1729
+    },
+    "sender_freq_new": {
+      "n": 18123,
+      "n_fraud": 534,
+      "fraud_rate": 0.0295,
+      "auc": 0.957,
+      "pr_auc": 0.3022,
+      "precision": 0.2752,
+      "recall": 0.6854,
+      "f1": 0.3927,
+      "alert_volume": 1330
+    },
+    "sender_freq_low": {
+      "n": 17531,
+      "n_fraud": 102,
+      "fraud_rate": 0.0058,
+      "auc": 0.9988,
+      "pr_auc": 0.8255,
+      "precision": 0.7727,
+      "recall": 0.8333,
+      "f1": 0.8019,
+      "alert_volume": 110
+    },
+    "sender_freq_medium": {
+      "n": 17084,
+      "n_fraud": 97,
+      "fraud_rate": 0.0057,
+      "auc": 0.9993,
+      "pr_auc": 0.8557,
+      "precision": 0.819,
+      "recall": 0.8866,
+      "f1": 0.8515,
+      "alert_volume": 105
+    },
+    "sender_freq_high": {
+      "n": 16462,
+      "n_fraud": 97,
+      "fraud_rate": 0.0059,
+      "auc": 0.9996,
+      "pr_auc": 0.9193,
+      "precision": 0.8505,
+      "recall": 0.9381,
+      "f1": 0.8922,
+      "alert_volume": 107
+    },
+    "sender_freq_power": {
+      "n": 16010,
+      "n_fraud": 123,
+      "fraud_rate": 0.0077,
+      "auc": 0.9998,
+      "pr_auc": 0.98,
+      "precision": 0.92,
+      "recall": 0.935,
+      "f1": 0.9274,
+      "alert_volume": 125
+    },
+    "new_sender": {
+      "n": 172,
+      "n_fraud": 29,
+      "fraud_rate": 0.1686,
+      "auc": 0.6217,
+      "pr_auc": 0.2294,
+      "precision": 0.1718,
+      "recall": 0.9655,
+      "f1": 0.2917,
+      "alert_volume": 163
+    },
+    "circular_no_circular": {
+      "n": 79923,
+      "n_fraud": 896,
+      "fraud_rate": 0.0112,
+      "auc": 0.9906,
+      "pr_auc": 0.4439,
+      "precision": 0.4042,
+      "recall": 0.7679,
+      "f1": 0.5296,
+      "alert_volume": 1702
+    },
+    "circular_circular_flagged": {
+      "n": 77,
+      "n_fraud": 21,
+      "fraud_rate": 0.2727,
+      "auc": 0.9838,
+      "pr_auc": 0.9402,
+      "precision": 0.6,
+      "recall": 1.0,
+      "f1": 0.75,
+      "alert_volume": 35
+    },
+    "currency_standard_currency": {
+      "n": 78182,
+      "n_fraud": 916,
+      "fraud_rate": 0.0117,
+      "auc": 0.991,
+      "pr_auc": 0.4814,
+      "precision": 0.418,
+      "recall": 0.774,
+      "f1": 0.5429,
+      "alert_volume": 1696
+    },
+    "currency_crypto_currency": null
+  },
+  "zscore_clipping_analysis": {
+    "n_total": 80000,
+    "n_clipped": 0,
+    "frac_clipped": 0.0,
+    "fraud_rate_clipped_zone": 0.0,
+    "fraud_rate_normal_zone": 0.0115,
+    "zscore_percentiles": {
+      "p1": -1.304,
+      "p5": -0.881,
+      "p95": 1.478,
+      "p99": 4.319
+    },
+    "auc_comparison": {
+      "current_clip_10": 0.9907,
+      "no_clip_simulated": 0.9907,
+      "robust_iqr_scaling": 0.9895
+    },
+    "recommended": "current_clip",
+    "clipping_safe": true
+  },
+  "independent_leakage_audit": {
+    "overall_pass": false,
+    "tests": {
+      "timestamp_shuffle": {
+        "auc_original": 0.9907,
+        "auc_shuffled": 0.9907,
+        "auc_diff": 0.0,
+        "pass": true,
+        "note": "AUC không đổi khi shuffle rows → row order không encode temporal info"
+      },
+      "aggregate_verify_sender_activity": {
+        "train_mean": 3.7127,
+        "test_mean": 4.2095,
+        "relative_diff": 0.1338,
+        "pass": true,
+        "note": "Train/test aggregate distributions similar — no suspicious identity"
+      },
+      "aggregate_verify_sender_avg_log": {
+        "train_mean": 9.9424,
+        "test_mean": 10.0882,
+        "relative_diff": 0.0147,
+        "pass": true,
+        "note": "Train/test aggregate distributions similar — no suspicious identity"
+      },
+      "aggregate_verify_sender_zscore": {
+        "train_mean": 0.0002,
+        "test_mean": -0.0769,
+        "relative_diff": 353.114,
+        "pass": false,
+        "note": "⚠ sender_zscore diverges between train/test — check join logic"
+      },
+      "future_window_check": {
+        "max_txn_count_1h": 3170.0,
+        "max_txn_count_24h": 72283.0,
+        "pass": false,
+        "note": "⚠ Cực trị bất thường trong window features — kiểm tra lại RANGE WINDOW SQL"
+      },
+      "duplicate_entity_leakage": {
+        "n_unique_zscore_values": 4580,
+        "frac_unique": 0.0573,
+        "pass": true,
+        "note": "High diversity in zscore values → no suspicious entity duplication"
+      },
+      "label_leakage_scan": {
+        "max_single_feature_auc": 0.9559,
+        "best_single_feature": "fan_out_ratio",
+        "pass": false,
+        "note": "⚠ fan_out_ratio alone achieves AUC=0.956 → possible label leakage!"
+      }
+    }
+  }
+}

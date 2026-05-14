@@ -1,0 +1,85 @@
+{
+  "model_version": "ibm-v4.0",
+  "generated_at": "2026-05-14T12:23:50.423314",
+  "score_baseline": {
+    "mean": 0.0511,
+    "p90": 0.0249,
+    "p95": 0.3597,
+    "p99": 0.984
+  },
+  "drift_alerts": {
+    "p99_warn_if_above": 1.1808,
+    "mean_warn_if_above": 0.0664,
+    "mean_warn_if_below": 0.0358,
+    "score_gap_min": 0.6455
+  },
+  "psi_baseline": {
+    "amount_log_norm": 0.02607,
+    "is_round_number": 0.0,
+    "high_risk_channel": 0.0,
+    "currency_risk": 0.0,
+    "is_cross_border": 0.25118,
+    "has_fx_conversion": 0.0,
+    "fx_diff_ratio": 0.0,
+    "is_high_value": 0.0,
+    "sender_activity": 0.25032,
+    "sender_avg_log": 0.00437,
+    "sender_zscore": 0.10782,
+    "receiver_activity": 0.1325,
+    "bank_pair_freq": 0.21342,
+    "txn_count_1h": 0.09523,
+    "txn_count_24h": 0.0581,
+    "fan_out_ratio": 0.13787,
+    "circular_flag": 0.0,
+    "amount_percentile_bank": 0.00131
+  },
+  "psi_thresholds": {
+    "warning": 0.1,
+    "critical": 0.25
+  },
+  "alert_volume_baseline": {
+    "CRITICAL": {
+      "test_count": 291,
+      "daily_estimate": 582
+    },
+    "HIGH": {
+      "test_count": 1006,
+      "daily_estimate": 2012
+    },
+    "MEDIUM": {
+      "test_count": 522,
+      "daily_estimate": 1044
+    },
+    "LOW": {
+      "test_count": 48181,
+      "daily_estimate": 96362
+    }
+  },
+  "tier_thresholds": {
+    "CRITICAL": 0.99,
+    "HIGH": 0.95,
+    "MEDIUM": 0.85,
+    "LOW": 0.0
+  },
+  "recheck_interval_minutes": 60,
+  "features_monitored": [
+    "amount_log_norm",
+    "is_round_number",
+    "high_risk_channel",
+    "currency_risk",
+    "is_cross_border",
+    "has_fx_conversion",
+    "fx_diff_ratio",
+    "is_high_value",
+    "sender_activity",
+    "sender_avg_log",
+    "sender_zscore",
+    "receiver_activity",
+    "bank_pair_freq",
+    "txn_count_1h",
+    "txn_count_24h",
+    "fan_out_ratio",
+    "circular_flag",
+    "amount_percentile_bank"
+  ]
+}

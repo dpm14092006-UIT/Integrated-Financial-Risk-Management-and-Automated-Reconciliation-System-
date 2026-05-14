@@ -1,0 +1,131 @@
+{
+  "document_type": "Methodology Document",
+  "title": "Phương pháp luận — Mô hình phát hiện giao dịch nguy hiểm V4-20M",
+  "version": "v4.0",
+  "date": "2026-05-14",
+  "sections": {
+    "1_data_processing": {
+      "raw_data": {
+        "source": "IBM AML HI-Large dataset",
+        "format": "CSV gốc 17GB → convert sang Parquet ZSTD (3.3GB) bằng DuckDB",
+        "total_transactions": "~180 triệu",
+        "fraud_rate_raw": "~0.126%"
+      },
+      "sampling_strategy": {
+        "method": "Stratified: giữ tất cả fraud + random legitimate",
+        "total_after_sample": "20 triệu",
+        "fraud_rate_after": "~1.1% (tăng từ 0.126%)",
+        "rationale": "Tăng fraud representation để model học được signal tốt hơn"
+      },
+      "train_val_test_split": {
+        "method": "Chronological NTILE(100) — split theo thứ tự timestamp",
+        "train": "70% rows sớm nhất (14M rows)",
+        "val": "15% tiếp theo (3M rows)",
+        "test": "15% mới nhất (3M rows — out-of-time)",
+        "anti_leakage": "Split TRƯỚC khi tính aggregate features"
+      },
+      "processing_engine": "DuckDB SQL (streaming, out-of-core, không OOM với 180M rows)"
+    },
+    "2_feature_engineering": {
+      "total_features": 18,
+      "feature_groups": {
+        "row_level_8": {
+          "description": "Tính toán từng row — không phụ thuộc lịch sử",
+          "features": [
+            "amount_log_norm",
+            "is_round_number",
+            "high_risk_channel",
+            "currency_risk",
+            "is_cross_border",
+            "has_fx_conversion",
+            "fx_diff_ratio",
+            "is_high_value"
+          ],
+          "method": "SQL CASE/WHEN + LOG + QUANTILE_CONT"
+        },
+        "sender_aggregates_3": {
+          "description": "Thống kê lịch sử gửi tiền — tính trên train set, join sang val/test",
+          "features": [
+            "sender_activity",
+            "sender_avg_log",
+            "sender_zscore"
+          ],
+          "anti_leakage": "COALESCE(val/test unseen senders → 0)"
+        },
+        "receiver_pair_aggregates_2": {
+          "description": "Tần suất nhận và cặp ngân hàng — train-only",
+          "features": [
+            "receiver_activity",
+            "bank_pair_freq"
+          ],
+          "anti_leakage": "Tương tự sender aggregates"
+        },
+        "window_features_3": {
+          "description": "Velocity: đếm txn trong 1h/24h qua DuckDB RANGE WINDOW",
+          "features": [
+            "txn_count_1h",
+            "txn_count_24h",
+            "fan_out_ratio"
+          ],
+          "method": "COUNT(*) OVER (PARTITION BY from_account ORDER BY EPOCH(Timestamp) RANGE BETWEEN N PRECEDING AND CURRENT ROW)"
+        },
+        "anomaly_features_2": {
+          "description": "Circular path detection + amount percentile within bank",
+          "features": [
+            "circular_flag",
+            "amount_percentile_bank"
+          ],
+          "circular_method": "Self-JOIN: t1.to_account = t2.from_account AND t2.to_account = t1.from_account WITHIN 48h"
+        }
+      }
+    },
+    "3_model_architecture": {
+      "type": "Stacking Ensemble",
+      "base_models": {
+        "ExtraTreesClassifier": {
+          "n_estimators": 300,
+          "min_samples_leaf": 50,
+          "max_samples": 0.6,
+          "class_weight": "balanced_subsample",
+          "rationale": "High diversity, fast inference, unbiased feature importance"
+        },
+        "CatBoostClassifier": {
+          "iterations": "up to 2000 (early stopping)",
+          "depth": 8,
+          "learning_rate": 0.03,
+          "subsample": 0.8,
+          "rationale": "Best-in-class gradient boosting, native categorical handling"
+        },
+        "HistGradientBoostingClassifier": {
+          "max_iter": 1000,
+          "max_depth": 8,
+          "min_samples_leaf": 200,
+          "max_bins": 255,
+          "rationale": "Sklearn native, memory-efficient histogram approach"
+        },
+        "IsolationForest": {
+          "n_estimators": 300,
+          "contamination": 0.027,
+          "max_samples": 50000,
+          "rationale": "Unsupervised anomaly detection — bắt outlier không có label"
+        }
+      },
+      "meta_model": {
+        "type": "LogisticRegression",
+        "input": "4 base model probability outputs",
+        "training_data": "Validation set predictions (prevent train leakage)",
+        "rationale": "Learn optimal weighting of base model predictions"
+      }
+    },
+    "4_threshold_strategy": {
+      "approach": "Multi-tier (không dùng single threshold trong production)",
+      "tiers": {
+        "CRITICAL": "≥ 0.99 → auto-block/hold ngay",
+        "HIGH": "0.95–0.99 → manual review trong 4h",
+        "MEDIUM": "0.85–0.95 → queue trong 24h",
+        "LOW": "< 0.85 → pass/spot-check"
+      },
+      "selection_method": "F1-max trên validation set cho best_threshold; tier boundaries theo domain knowledge + cost-benefit analysis"
+    }
+  }
+}

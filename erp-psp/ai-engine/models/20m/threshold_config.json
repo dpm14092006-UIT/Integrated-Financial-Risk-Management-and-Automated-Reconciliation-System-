@@ -1,0 +1,44 @@
+{
+  "model_version": "ibm-v4.0",
+  "single_threshold": 0.9537,
+  "cost_optimal_threshold": 0.53,
+  "multi_tier": {
+    "CRITICAL": {
+      "score_min": 0.99,
+      "score_max": 1.01,
+      "action": "Auto-block / hold + review ngay",
+      "sla": "Ngay lập tức",
+      "precision": 0.5739,
+      "recall_contribution": 0.1781,
+      "daily_alert_estimate": 352
+    },
+    "HIGH": {
+      "score_min": 0.95,
+      "score_max": 0.99,
+      "action": "Manual review",
+      "sla": "Trong 4h",
+      "precision": 0.3588,
+      "recall_contribution": 0.6302,
+      "daily_alert_estimate": 1992
+    },
+    "MEDIUM": {
+      "score_min": 0.85,
+      "score_max": 0.95,
+      "action": "Secondary queue",
+      "sla": "Trong 24h",
+      "precision": 0.1397,
+      "recall_contribution": 0.1414,
+      "daily_alert_estimate": 1147
+    },
+    "LOW": {
+      "score_min": 0.0,
+      "score_max": 0.85,
+      "action": "Pass / spot-check",
+      "sla": "N/A",
+      "precision": 0.0006,
+      "recall_contribution": 0.0503,
+      "daily_alert_estimate": 96508
+    }
+  },
+  "recommendation": "Dùng CRITICAL≥0.99 để auto-block; HIGH [0.95,0.99) cho manual 4h; MEDIUM [0.85,0.95) cho queue 24h. Cost-optimal single threshold = 0.53."
+}

@@ -1,0 +1,79 @@
+{
+  "document_type": "Limitations Document",
+  "title": "Giới hạn và failure modes — V4-20M",
+  "date": "2026-05-14",
+  "known_limitations": [
+    {
+      "id": "LIM-01",
+      "category": "Data",
+      "description": "Không có ground-truth AML typology labels trong HI-Large",
+      "impact": "Typology analysis dùng heuristic rules, không validated externally",
+      "mitigation": "Dùng compliance feedback để build labeled typology dataset theo thời gian"
+    },
+    {
+      "id": "LIM-02",
+      "category": "Features",
+      "description": "Thiếu temporal context: không có account_age, account_status, customer_risk_rating",
+      "impact": "New accounts và dormant accounts có thể bị mis-scored",
+      "mitigation": "Bổ sung account metadata trong v5"
+    },
+    {
+      "id": "LIM-03",
+      "category": "Adversarial",
+      "description": "Smart adversarial evasion (full combined: amount split + velocity + mimic legit) có evasion rate >20%",
+      "impact": "Sophisticated fraudsters có thể né model",
+      "mitigation": "Monitor anomaly score riêng; behavioral biometrics layer; threshold lowering cho new accounts"
+    },
+    {
+      "id": "LIM-04",
+      "category": "Coverage",
+      "description": "HI-Large dù 180M rows vẫn là synthetic dataset — distribution có thể khác production",
+      "impact": "Model performance có thể thấp hơn trên real production data",
+      "mitigation": "A/B test; collect production labels; retrain với real data khi available"
+    },
+    {
+      "id": "LIM-05",
+      "category": "Latency",
+      "description": "ExtraTrees (373MB) và IsolationForest (115MB) có cold-start latency cao",
+      "impact": "P99 latency >200ms khi model chưa warm (không warm cache)",
+      "mitigation": "Model warm-up on startup; batch scoring cho low-priority queue"
+    },
+    {
+      "id": "LIM-06",
+      "category": "Interpretability",
+      "description": "Stacking ensemble khó explain globally — SHAP chỉ available tại CatBoost level",
+      "impact": "Không giải thích được 100% model decision cho regulator/customer",
+      "mitigation": "SHAP per-alert explanation + audit trail; consider LIME nếu cần"
+    },
+    {
+      "id": "LIM-07",
+      "category": "Concept Drift",
+      "description": "Fraud patterns thay đổi nhanh — mô hình sẽ degradate sau 6-12 tháng",
+      "impact": "Precision giảm, FN tăng theo thời gian",
+      "mitigation": "Monitoring PSI; scheduled retrain; trigger-based retrain"
+    }
+  ],
+  "failure_modes": [
+    {
+      "id": "FM-01",
+      "scenario": "Tất cả base models fail",
+      "probability": "Rất thấp (<0.01%)",
+      "consequence": "Score = heuristic fallback (rule-based)",
+      "detection": "Service health check + error rate monitoring"
+    },
+    {
+      "id": "FM-02",
+      "scenario": "Feature pipeline failure (DuckDB/Parquet issues)",
+      "probability": "Thấp (<1%)",
+      "consequence": "Missing features → COALESCE→0 → under-scoring fraud",
+      "detection": "missing_feature_rate > 5% alert"
+    },
+    {
+      "id": "FM-03",
+      "scenario": "Alert storm (1000+ alerts/hour đột ngột)",
+      "probability": "Medium (new fraud wave)",
+      "consequence": "Analyst burnout; SLA breach",
+      "detection": "Circuit breaker: alert volume > 3x baseline"
+    }
+  ]
+}

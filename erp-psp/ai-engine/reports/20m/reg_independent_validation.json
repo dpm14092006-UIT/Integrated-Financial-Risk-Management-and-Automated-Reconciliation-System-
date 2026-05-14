@@ -1,0 +1,39 @@
+{
+  "document_type": "Independent Validation Report",
+  "title": "Báo cáo validation độc lập — V4-20M",
+  "date": "2026-05-14",
+  "validation_approach": {
+    "data_split": "Chronological — test set là 15% mới nhất (out-of-time)",
+    "leakage_check": "PASS - chronological split, train-only aggregate stats",
+    "independent_tests": [
+      "Timestamp shuffle test",
+      "Train-only aggregate verification",
+      "Future window check",
+      "Duplicate entity leakage check",
+      "Label leakage scan"
+    ]
+  },
+  "key_findings": {
+    "roc_auc": 0.9908,
+    "f1_score": 0.5297,
+    "threshold": 0.9537,
+    "vs_baseline_v1": {
+      "auc_improvement": "+19.76% (từ 0.8274 lên 0.9908)",
+      "f1_improvement": "+39,389% (từ 0.0131 lên 0.5297)",
+      "dataset_size": "14x lớn hơn (1M → 14M train rows)",
+      "features": "11 → 18 features"
+    }
+  },
+  "available_reports": [],
+  "limitations_of_this_validation": [
+    "Typology labels inferred từ features (không có ground-truth AML typology)",
+    "No external holdout dataset ngoài HI-Large",
+    "Adversarial test dùng feature perturbation (không phải real adversarial examples)"
+  ],
+  "sign_off_required": [
+    "Head of AML",
+    "Risk Officer",
+    "Data Science Lead"
+  ],
+  "next_review_date": "2027-05-01"
+}

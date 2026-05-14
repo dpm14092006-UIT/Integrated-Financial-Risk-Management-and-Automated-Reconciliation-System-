@@ -1,0 +1,50 @@
+{
+  "document_type": "Bias & Fairness Assessment",
+  "title": "Đánh giá thiên kiến và công bằng — V4-20M",
+  "date": "2026-05-14",
+  "protected_attributes_available": {
+    "country": "Không có trong dataset (from_bank là proxy)",
+    "account_type": "Không có explicit account type column",
+    "transaction_amount": "Có — amount_log_norm, is_high_value",
+    "channel": "Có — high_risk_channel",
+    "sender_history": "Có — sender_activity (new vs established)"
+  },
+  "known_biases": [
+    {
+      "bias": "High-volume merchant false positive",
+      "description": "Model có xu hướng flag high-volume legitimate merchants vì pattern giống smurfing",
+      "mitigation": "Multi-tier threshold + feedback loop để whitelist known merchants",
+      "severity": "Medium"
+    },
+    {
+      "bias": "New account sensitivity",
+      "description": "New accounts (sender_activity ~ 0) có unstable zscore → FP risk cao",
+      "mitigation": "COALESCE unseen sender → 0 giảm thiểu; cần whitelist grace period",
+      "severity": "Low-Medium"
+    },
+    {
+      "bias": "Crypto channel over-flagging",
+      "description": "high_risk_channel=1 và currency_risk=1 là strong binary signals → legitimate crypto txns bị flag",
+      "mitigation": "Threshold tier cho phép phân loại: MEDIUM (crypto legitimate) vs CRITICAL (crypto + multiple other signals)",
+      "severity": "Low"
+    },
+    {
+      "bias": "Cross-border bank proxy for country risk",
+      "description": "is_cross_border dựa vào from_bank/to_bank, không phải country thực tế",
+      "mitigation": "Giới hạn: không thể discriminate theo quốc gia; cần enrich data với country codes",
+      "severity": "Low"
+    }
+  ],
+  "subgroup_performance_summary": {},
+  "fairness_metrics": {
+    "approach": "Equal opportunity: recall (TPR) phải consistent across subgroups",
+    "threshold": "Recall gap < 20% giữa subgroups là acceptable",
+    "status": "Xem robustness_report.json cho chi tiết subgroup AUC/Recall"
+  },
+  "recommendations": [
+    "Monitor FP rate cho high-volume merchants separately",
+    "Implement merchant whitelist mechanism",
+    "Collect country-level data để improve cross-border features",
+    "Review biannual: xem performance có diverge theo subgroup không"
+  ]
+}

@@ -1,0 +1,73 @@
+{
+  "document_type": "Change Management Policy",
+  "title": "Quy trình thay đổi mô hình — V4-20M",
+  "date": "2026-05-14",
+  "change_categories": {
+    "major": {
+      "definition": "Thay đổi kiến trúc model, feature set, hoặc data source",
+      "examples": [
+        "Thêm base model mới",
+        "Thay thế DuckDB pipeline",
+        "Đổi target variable"
+      ],
+      "approval_required": [
+        "Head of AML",
+        "Chief Risk Officer",
+        "Data Science Lead",
+        "IT Security"
+      ],
+      "lead_time": "4-6 tuần (design → test → validate → deploy)",
+      "rollback_window": "2 tuần sau deploy"
+    },
+    "minor": {
+      "definition": "Thay đổi hyperparameters, threshold, hoặc feature weights",
+      "examples": [
+        "Điều chỉnh threshold tier",
+        "Reweight features",
+        "Update IsolationForest contamination"
+      ],
+      "approval_required": [
+        "Data Science Lead",
+        "AML Manager"
+      ],
+      "lead_time": "1-2 tuần",
+      "rollback_window": "1 tuần"
+    },
+    "patch": {
+      "definition": "Bug fix, data refresh, không thay đổi model logic",
+      "examples": [
+        "Retrain với data mới (same architecture)",
+        "Fix encoding bug"
+      ],
+      "approval_required": [
+        "Data Science Lead"
+      ],
+      "lead_time": "3-5 ngày",
+      "rollback_window": "3 ngày"
+    }
+  },
+  "deployment_process": [
+    "1. Develop & test trên development environment",
+    "2. Code review (2 reviewers)",
+    "3. Validation report (validate_v4_20m.py + robustness_v4_20m.py)",
+    "4. Approval từ required stakeholders",
+    "5. Deploy sang staging environment",
+    "6. A/B test staging (5-10% traffic) tối thiểu 48h",
+    "7. Compare metrics: staging vs production",
+    "8. Full rollout với monitoring tăng cường 72h đầu",
+    "9. Sign-off chính thức sau 1 tuần"
+  ],
+  "version_control": {
+    "model_artifacts": "Git LFS hoặc GitHub Release",
+    "training_code": "Git (erp-psp repository, branch main)",
+    "config_files": "Git (config.yaml, threshold_config.json)",
+    "reports": "Git (reports/20m/*.json)",
+    "naming_convention": "v{major}.{minor}.{patch} — e.g., v4.0.0, v4.1.0"
+  },
+  "audit_requirements": [
+    "Mỗi model deploy cần có: validation report + model card + audit trail spec",
+    "Log mọi prediction với full audit trail trong tối thiểu 5 năm",
+    "Quarterly review: performance metrics + PSI + alert volume trends",
+    "Annual review: full revalidation theo regulatory standards (MAS TRM / FATF / Basel)"
+  ]
+}

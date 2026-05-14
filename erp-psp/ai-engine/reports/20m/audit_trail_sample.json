@@ -1,0 +1,882 @@
+[
+  {
+    "transaction_id": "TXN-TEST-100003",
+    "model_version": "ibm-v4.0",
+    "feature_version": "v4.0-18features",
+    "score": 0.999,
+    "risk_tier": "CRITICAL",
+    "threshold_used": 0.9537,
+    "prediction": "fraud",
+    "y_true": 0,
+    "correct": false,
+    "top_5_positive_features": [
+      {
+        "feature": "fan_out_ratio",
+        "weighted_signal": 0.57171,
+        "value": 1.0
+      },
+      {
+        "feature": "bank_pair_freq",
+        "weighted_signal": 0.20338,
+        "value": 2.6391
+      },
+      {
+        "feature": "sender_avg_log",
+        "weighted_signal": 0.12294,
+        "value": 6.0716
+      },
+      {
+        "feature": "receiver_activity",
+        "weighted_signal": 0.08101,
+        "value": 2.4849
+      },
+      {
+        "feature": "is_cross_border",
+        "weighted_signal": 0.07582,
+        "value": 1.0
+      }
+    ],
+    "top_5_negative_features": [
+      {
+        "feature": "is_round_number",
+        "weighted_signal": 0.0,
+        "value": 0.0
+      },
+      {
+        "feature": "high_risk_channel",
+        "weighted_signal": 0.0,
+        "value": 0.0
+      },
+      {
+        "feature": "currency_risk",
+        "weighted_signal": 0.0,
+        "value": 0.0
+      },
+      {
+        "feature": "has_fx_conversion",
+        "weighted_signal": 0.0,
+        "value": 0.0
+      },
+      {
+        "feature": "fx_diff_ratio",
+        "weighted_signal": 0.0,
+        "value": 0.0
+      }
+    ],
+    "timestamp": "2026-05-14T12:21:26.330432",
+    "decision_action": "auto_block",
+    "reviewer_feedback": null,
+    "feature_snapshot": {
+      "amount_log_norm": 0.2794,
+      "is_round_number": 0.0,
+      "high_risk_channel": 0.0,
+      "currency_risk": 0.0,
+      "is_cross_border": 1.0,
+      "has_fx_conversion": 0.0,
+      "fx_diff_ratio": 0.0,
+      "is_high_value": 0.0,
+      "sender_activity": 0.6931,
+      "sender_avg_log": 6.0716,
+      "sender_zscore": 10.0,
+      "receiver_activity": 2.4849,
+      "bank_pair_freq": 2.6391,
+      "txn_count_1h": 1.0,
+      "txn_count_24h": 1.0,
+      "fan_out_ratio": 1.0,
+      "circular_flag": 0.0,
+      "amount_percentile_bank": 0.7504
+    }
+  },
+  {
+    "transaction_id": "TXN-TEST-100058",
+    "model_version": "ibm-v4.0",
+    "feature_version": "v4.0-18features",
+    "score": 0.9958,
+    "risk_tier": "CRITICAL",
+    "threshold_used": 0.9537,
+    "prediction": "fraud",
+    "y_true": 1,
+    "correct": true,
+    "top_5_positive_features": [
+      {
+        "feature": "fan_out_ratio",
+        "weighted_signal": 0.57171,
+        "value": 1.0
+      },
+      {
+        "feature": "bank_pair_freq",
+        "weighted_signal": 0.35334,
+        "value": 4.585
+      },
+      {
+        "feature": "sender_activity",
+        "weighted_signal": 0.21371,
+        "value": 4.1271
+      },
+      {
+        "feature": "sender_avg_log",
+        "weighted_signal": 0.14913,
+        "value": 7.3652
+      },
+      {
+        "feature": "receiver_activity",
+        "weighted_signal": 0.08101,
+        "value": 2.4849
+      }
+    ],
+    "top_5_negative_features": [
+      {
+        "feature": "is_round_number",
+        "weighted_signal": 0.0,
+        "value": 0.0
+      },
+      {
+        "feature": "high_risk_channel",
+        "weighted_signal": 0.0,
+        "value": 0.0
+      },
+      {
+        "feature": "currency_risk",
+        "weighted_signal": 0.0,
+        "value": 0.0
+      },
+      {
+        "feature": "has_fx_conversion",
+        "weighted_signal": 0.0,
+        "value": 0.0
+      },
+      {
+        "feature": "fx_diff_ratio",
+        "weighted_signal": 0.0,
+        "value": 0.0
+      }
+    ],
+    "timestamp": "2026-05-14T12:21:26.391668",
+    "decision_action": "auto_block",
+    "reviewer_feedback": null,
+    "feature_snapshot": {
+      "amount_log_norm": 0.3249,
+      "is_round_number": 0.0,
+      "high_risk_channel": 0.0,
+      "currency_risk": 0.0,
+      "is_cross_border": 1.0,
+      "has_fx_conversion": 0.0,
+      "fx_diff_ratio": 0.0,
+      "is_high_value": 0.0,
+      "sender_activity": 4.1271,
+      "sender_avg_log": 7.3652,
+      "sender_zscore": 3.5642,
+      "receiver_activity": 2.4849,
+      "bank_pair_freq": 4.585,
+      "txn_count_1h": 1.0,
+      "txn_count_24h": 1.0,
+      "fan_out_ratio": 1.0,
+      "circular_flag": 0.0,
+      "amount_percentile_bank": 0.8553
+    }
+  },
+  {
+    "transaction_id": "TXN-TEST-100053",
+    "model_version": "ibm-v4.0",
+    "feature_version": "v4.0-18features",
+    "score": 0.987,
+    "risk_tier": "HIGH",
+    "threshold_used": 0.9537,
+    "prediction": "fraud",
+    "y_true": 0,
+    "correct": false,
+    "top_5_positive_features": [
+      {
+        "feature": "fan_out_ratio",
+        "weighted_signal": 0.57171,
+        "value": 1.0
+      },
+      {
+        "feature": "sender_avg_log",
+        "weighted_signal": 0.15059,
+        "value": 7.437
+      },
+      {
+        "feature": "is_cross_border",
+        "weighted_signal": 0.07582,
+        "value": 1.0
+      },
+      {
+        "feature": "sender_activity",
+        "weighted_signal": 0.07179,
+        "value": 1.3863
+      },
+      {
+        "feature": "txn_count_24h",
+        "weighted_signal": 0.03691,
+        "value": 1.0
+      }
+    ],
+    "top_5_negative_features": [
+      {
+        "feature": "is_round_number",
+        "weighted_signal": 0.0,
+        "value": 0.0
+      },
+      {
+        "feature": "high_risk_channel",
+        "weighted_signal": 0.0,
+        "value": 0.0
+      },
+      {
+        "feature": "currency_risk",
+        "weighted_signal": 0.0,
+        "value": 0.0
+      },
+      {
+        "feature": "has_fx_conversion",
+        "weighted_signal": 0.0,
+        "value": 0.0
+      },
+      {
+        "feature": "fx_diff_ratio",
+        "weighted_signal": 0.0,
+        "value": 0.0
+      }
+    ],
+    "timestamp": "2026-05-14T12:21:26.460615",
+    "decision_action": "manual_review_4h",
+    "reviewer_feedback": null,
+    "feature_snapshot": {
+      "amount_log_norm": 0.2791,
+      "is_round_number": 0.0,
+      "high_risk_channel": 0.0,
+      "currency_risk": 0.0,
+      "is_cross_border": 1.0,
+      "has_fx_conversion": 0.0,
+      "fx_diff_ratio": 0.0,
+      "is_high_value": 0.0,
+      "sender_activity": 1.3863,
+      "sender_avg_log": 7.437,
+      "sender_zscore": 2.2923,
+      "receiver_activity": 1.0986,
+      "bank_pair_freq": 0.0,
+      "txn_count_1h": 1.0,
+      "txn_count_24h": 1.0,
+      "fan_out_ratio": 1.0,
+      "circular_flag": 0.0,
+      "amount_percentile_bank": 0.681
+    }
+  },
+  {
+    "transaction_id": "TXN-TEST-100063",
+    "model_version": "ibm-v4.0",
+    "feature_version": "v4.0-18features",
+    "score": 0.9696,
+    "risk_tier": "HIGH",
+    "threshold_used": 0.9537,
+    "prediction": "fraud",
+    "y_true": 0,
+    "correct": false,
+    "top_5_positive_features": [
+      {
+        "feature": "fan_out_ratio",
+        "weighted_signal": 0.57171,
+        "value": 1.0
+      },
+      {
+        "feature": "sender_avg_log",
+        "weighted_signal": 0.3184,
+        "value": 15.7246
+      },
+      {
+        "feature": "sender_activity",
+        "weighted_signal": 0.15247,
+        "value": 2.9444
+      },
+      {
+        "feature": "bank_pair_freq",
+        "weighted_signal": 0.13808,
+        "value": 1.7918
+      },
+      {
+        "feature": "is_cross_border",
+        "weighted_signal": 0.07582,
+        "value": 1.0
+      }
+    ],
+    "top_5_negative_features": [
+      {
+        "feature": "is_round_number",
+        "weighted_signal": 0.0,
+        "value": 0.0
+      },
+      {
+        "feature": "high_risk_channel",
+        "weighted_signal": 0.0,
+        "value": 0.0
+      },
+      {
+        "feature": "currency_risk",
+        "weighted_signal": 0.0,
+        "value": 0.0
+      },
+      {
+        "feature": "has_fx_conversion",
+        "weighted_signal": 0.0,
+        "value": 0.0
+      },
+      {
+        "feature": "fx_diff_ratio",
+        "weighted_signal": 0.0,
+        "value": 0.0
+      }
+    ],
+    "timestamp": "2026-05-14T12:21:26.514194",
+    "decision_action": "manual_review_4h",
+    "reviewer_feedback": null,
+    "feature_snapshot": {
+      "amount_log_norm": 0.2536,
+      "is_round_number": 0.0,
+      "high_risk_channel": 0.0,
+      "currency_risk": 0.0,
+      "is_cross_border": 1.0,
+      "has_fx_conversion": 0.0,
+      "fx_diff_ratio": 0.0,
+      "is_high_value": 0.0,
+      "sender_activity": 2.9444,
+      "sender_avg_log": 15.7246,
+      "sender_zscore": -0.3092,
+      "receiver_activity": 2.0794,
+      "bank_pair_freq": 1.7918,
+      "txn_count_1h": 1.0,
+      "txn_count_24h": 1.0,
+      "fan_out_ratio": 1.0,
+      "circular_flag": 0.0,
+      "amount_percentile_bank": 0.5985
+    }
+  },
+  {
+    "transaction_id": "TXN-TEST-100093",
+    "model_version": "ibm-v4.0",
+    "feature_version": "v4.0-18features",
+    "score": 0.9607,
+    "risk_tier": "HIGH",
+    "threshold_used": 0.9537,
+    "prediction": "fraud",
+    "y_true": 0,
+    "correct": false,
+    "top_5_positive_features": [
+      {
+        "feature": "fan_out_ratio",
+        "weighted_signal": 0.57171,
+        "value": 1.0
+      },
+      {
+        "feature": "sender_avg_log",
+        "weighted_signal": 0.18234,
+        "value": 9.0053
+      },
+      {
+        "feature": "receiver_activity",
+        "weighted_signal": 0.09039,
+        "value": 2.7726
+      },
+      {
+        "feature": "is_cross_border",
+        "weighted_signal": 0.07582,
+        "value": 1.0
+      },
+      {
+        "feature": "sender_activity",
+        "weighted_signal": 0.05689,
+        "value": 1.0986
+      }
+    ],
+    "top_5_negative_features": [
+      {
+        "feature": "is_round_number",
+        "weighted_signal": 0.0,
+        "value": 0.0
+      },
+      {
+        "feature": "high_risk_channel",
+        "weighted_signal": 0.0,
+        "value": 0.0
+      },
+      {
+        "feature": "currency_risk",
+        "weighted_signal": 0.0,
+        "value": 0.0
+      },
+      {
+        "feature": "has_fx_conversion",
+        "weighted_signal": 0.0,
+        "value": 0.0
+      },
+      {
+        "feature": "fx_diff_ratio",
+        "weighted_signal": 0.0,
+        "value": 0.0
+      }
+    ],
+    "timestamp": "2026-05-14T12:21:26.564407",
+    "decision_action": "manual_review_4h",
+    "reviewer_feedback": null,
+    "feature_snapshot": {
+      "amount_log_norm": 0.2728,
+      "is_round_number": 0.0,
+      "high_risk_channel": 0.0,
+      "currency_risk": 0.0,
+      "is_cross_border": 1.0,
+      "has_fx_conversion": 0.0,
+      "fx_diff_ratio": 0.0,
+      "is_high_value": 0.0,
+      "sender_activity": 1.0986,
+      "sender_avg_log": 9.0053,
+      "sender_zscore": -0.7035,
+      "receiver_activity": 2.7726,
+      "bank_pair_freq": 0.6931,
+      "txn_count_1h": 1.0,
+      "txn_count_24h": 1.0,
+      "fan_out_ratio": 1.0,
+      "circular_flag": 0.0,
+      "amount_percentile_bank": 0.7195
+    }
+  },
+  {
+    "transaction_id": "TXN-TEST-100092",
+    "model_version": "ibm-v4.0",
+    "feature_version": "v4.0-18features",
+    "score": 0.5075,
+    "risk_tier": "LOW",
+    "threshold_used": 0.9537,
+    "prediction": "legit",
+    "y_true": 0,
+    "correct": true,
+    "top_5_positive_features": [
+      {
+        "feature": "fan_out_ratio",
+        "weighted_signal": 0.57171,
+        "value": 1.0
+      },
+      {
+        "feature": "sender_avg_log",
+        "weighted_signal": 0.23886,
+        "value": 11.7965
+      },
+      {
+        "feature": "bank_pair_freq",
+        "weighted_signal": 0.14996,
+        "value": 1.9459
+      },
+      {
+        "feature": "sender_activity",
+        "weighted_signal": 0.13666,
+        "value": 2.6391
+      },
+      {
+        "feature": "receiver_activity",
+        "weighted_signal": 0.07817,
+        "value": 2.3979
+      }
+    ],
+    "top_5_negative_features": [
+      {
+        "feature": "is_round_number",
+        "weighted_signal": 0.0,
+        "value": 0.0
+      },
+      {
+        "feature": "high_risk_channel",
+        "weighted_signal": 0.0,
+        "value": 0.0
+      },
+      {
+        "feature": "currency_risk",
+        "weighted_signal": 0.0,
+        "value": 0.0
+      },
+      {
+        "feature": "has_fx_conversion",
+        "weighted_signal": 0.0,
+        "value": 0.0
+      },
+      {
+        "feature": "fx_diff_ratio",
+        "weighted_signal": 0.0,
+        "value": 0.0
+      }
+    ],
+    "timestamp": "2026-05-14T12:21:26.606148",
+    "decision_action": "pass",
+    "reviewer_feedback": null,
+    "feature_snapshot": {
+      "amount_log_norm": 0.1899,
+      "is_round_number": 0.0,
+      "high_risk_channel": 0.0,
+      "currency_risk": 0.0,
+      "is_cross_border": 1.0,
+      "has_fx_conversion": 0.0,
+      "fx_diff_ratio": 0.0,
+      "is_high_value": 0.0,
+      "sender_activity": 2.6391,
+      "sender_avg_log": 11.7965,
+      "sender_zscore": -0.4574,
+      "receiver_activity": 2.3979,
+      "bank_pair_freq": 1.9459,
+      "txn_count_1h": 1.0,
+      "txn_count_24h": 1.0,
+      "fan_out_ratio": 1.0,
+      "circular_flag": 0.0,
+      "amount_percentile_bank": 0.3123
+    }
+  },
+  {
+    "transaction_id": "TXN-TEST-100083",
+    "model_version": "ibm-v4.0",
+    "feature_version": "v4.0-18features",
+    "score": 0.2897,
+    "risk_tier": "LOW",
+    "threshold_used": 0.9537,
+    "prediction": "legit",
+    "y_true": 0,
+    "correct": true,
+    "top_5_positive_features": [
+      {
+        "feature": "bank_pair_freq",
+        "weighted_signal": 0.30597,
+        "value": 3.9703
+      },
+      {
+        "feature": "txn_count_24h",
+        "weighted_signal": 0.25834,
+        "value": 7.0
+      },
+      {
+        "feature": "fan_out_ratio",
+        "weighted_signal": 0.24502,
+        "value": 0.4286
+      },
+      {
+        "feature": "sender_activity",
+        "weighted_signal": 0.18971,
+        "value": 3.6636
+      },
+      {
+        "feature": "txn_count_1h",
+        "weighted_signal": 0.14114,
+        "value": 5.0
+      }
+    ],
+    "top_5_negative_features": [
+      {
+        "feature": "is_round_number",
+        "weighted_signal": 0.0,
+        "value": 0.0
+      },
+      {
+        "feature": "has_fx_conversion",
+        "weighted_signal": 0.0,
+        "value": 0.0
+      },
+      {
+        "feature": "fx_diff_ratio",
+        "weighted_signal": 0.0,
+        "value": 0.0
+      },
+      {
+        "feature": "is_high_value",
+        "weighted_signal": 0.0,
+        "value": 0.0
+      },
+      {
+        "feature": "circular_flag",
+        "weighted_signal": 0.0,
+        "value": 0.0
+      }
+    ],
+    "timestamp": "2026-05-14T12:21:26.657363",
+    "decision_action": "pass",
+    "reviewer_feedback": null,
+    "feature_snapshot": {
+      "amount_log_norm": 0.1077,
+      "is_round_number": 0.0,
+      "high_risk_channel": 1.0,
+      "currency_risk": 1.0,
+      "is_cross_border": 1.0,
+      "has_fx_conversion": 0.0,
+      "fx_diff_ratio": 0.0,
+      "is_high_value": 0.0,
+      "sender_activity": 3.6636,
+      "sender_avg_log": 2.2267,
+      "sender_zscore": 1.74,
+      "receiver_activity": 3.4012,
+      "bank_pair_freq": 3.9703,
+      "txn_count_1h": 5.0,
+      "txn_count_24h": 7.0,
+      "fan_out_ratio": 0.4286,
+      "circular_flag": 0.0,
+      "amount_percentile_bank": 0.9604
+    }
+  },
+  {
+    "transaction_id": "TXN-TEST-100056",
+    "model_version": "ibm-v4.0",
+    "feature_version": "v4.0-18features",
+    "score": 0.1609,
+    "risk_tier": "LOW",
+    "threshold_used": 0.9537,
+    "prediction": "legit",
+    "y_true": 0,
+    "correct": true,
+    "top_5_positive_features": [
+      {
+        "feature": "bank_pair_freq",
+        "weighted_signal": 0.5066,
+        "value": 6.5737
+      },
+      {
+        "feature": "fan_out_ratio",
+        "weighted_signal": 0.28586,
+        "value": 0.5
+      },
+      {
+        "feature": "sender_activity",
+        "weighted_signal": 0.21202,
+        "value": 4.0943
+      },
+      {
+        "feature": "sender_avg_log",
+        "weighted_signal": 0.20724,
+        "value": 10.235
+      },
+      {
+        "feature": "txn_count_24h",
+        "weighted_signal": 0.14762,
+        "value": 4.0
+      }
+    ],
+    "top_5_negative_features": [
+      {
+        "feature": "is_round_number",
+        "weighted_signal": 0.0,
+        "value": 0.0
+      },
+      {
+        "feature": "high_risk_channel",
+        "weighted_signal": 0.0,
+        "value": 0.0
+      },
+      {
+        "feature": "currency_risk",
+        "weighted_signal": 0.0,
+        "value": 0.0
+      },
+      {
+        "feature": "is_cross_border",
+        "weighted_signal": 0.0,
+        "value": 0.0
+      },
+      {
+        "feature": "is_high_value",
+        "weighted_signal": 0.0,
+        "value": 0.0
+      }
+    ],
+    "timestamp": "2026-05-14T12:21:26.712630",
+    "decision_action": "pass",
+    "reviewer_feedback": null,
+    "feature_snapshot": {
+      "amount_log_norm": 0.384,
+      "is_round_number": 0.0,
+      "high_risk_channel": 0.0,
+      "currency_risk": 0.0,
+      "is_cross_border": 0.0,
+      "has_fx_conversion": 1.0,
+      "fx_diff_ratio": 0.3193,
+      "is_high_value": 0.0,
+      "sender_activity": 4.0943,
+      "sender_avg_log": 10.235,
+      "sender_zscore": 1.6758,
+      "receiver_activity": 3.8286,
+      "bank_pair_freq": 6.5737,
+      "txn_count_1h": 4.0,
+      "txn_count_24h": 4.0,
+      "fan_out_ratio": 0.5,
+      "circular_flag": 0.0,
+      "amount_percentile_bank": 0.9647
+    }
+  },
+  {
+    "transaction_id": "TXN-TEST-100000",
+    "model_version": "ibm-v4.0",
+    "feature_version": "v4.0-18features",
+    "score": 0.0754,
+    "risk_tier": "LOW",
+    "threshold_used": 0.9537,
+    "prediction": "legit",
+    "y_true": 0,
+    "correct": true,
+    "top_5_positive_features": [
+      {
+        "feature": "fan_out_ratio",
+        "weighted_signal": 0.38114,
+        "value": 0.6667
+      },
+      {
+        "feature": "bank_pair_freq",
+        "weighted_signal": 0.30741,
+        "value": 3.989
+      },
+      {
+        "feature": "txn_count_24h",
+        "weighted_signal": 0.22143,
+        "value": 6.0
+      },
+      {
+        "feature": "sender_activity",
+        "weighted_signal": 0.18836,
+        "value": 3.6376
+      },
+      {
+        "feature": "receiver_activity",
+        "weighted_signal": 0.08362,
+        "value": 2.5649
+      }
+    ],
+    "top_5_negative_features": [
+      {
+        "feature": "is_round_number",
+        "weighted_signal": 0.0,
+        "value": 0.0
+      },
+      {
+        "feature": "has_fx_conversion",
+        "weighted_signal": 0.0,
+        "value": 0.0
+      },
+      {
+        "feature": "fx_diff_ratio",
+        "weighted_signal": 0.0,
+        "value": 0.0
+      },
+      {
+        "feature": "is_high_value",
+        "weighted_signal": 0.0,
+        "value": 0.0
+      },
+      {
+        "feature": "circular_flag",
+        "weighted_signal": 0.0,
+        "value": 0.0
+      }
+    ],
+    "timestamp": "2026-05-14T12:21:26.764610",
+    "decision_action": "pass",
+    "reviewer_feedback": null,
+    "feature_snapshot": {
+      "amount_log_norm": 0.0032,
+      "is_round_number": 0.0,
+      "high_risk_channel": 1.0,
+      "currency_risk": 1.0,
+      "is_cross_border": 1.0,
+      "has_fx_conversion": 0.0,
+      "fx_diff_ratio": 0.0,
+      "is_high_value": 0.0,
+      "sender_activity": 3.6376,
+      "sender_avg_log": 1.398,
+      "sender_zscore": -0.1933,
+      "receiver_activity": 2.5649,
+      "bank_pair_freq": 3.989,
+      "txn_count_1h": 2.0,
+      "txn_count_24h": 6.0,
+      "fan_out_ratio": 0.6667,
+      "circular_flag": 0.0,
+      "amount_percentile_bank": 0.5993
+    }
+  },
+  {
+    "transaction_id": "TXN-TEST-100009",
+    "model_version": "ibm-v4.0",
+    "feature_version": "v4.0-18features",
+    "score": 0.0732,
+    "risk_tier": "LOW",
+    "threshold_used": 0.9537,
+    "prediction": "legit",
+    "y_true": 0,
+    "correct": true,
+    "top_5_positive_features": [
+      {
+        "feature": "txn_count_24h",
+        "weighted_signal": 1337.4826,
+        "value": 36241.0
+      },
+      {
+        "feature": "txn_count_1h",
+        "weighted_signal": 86.23868,
+        "value": 3055.0
+      },
+      {
+        "feature": "sender_activity",
+        "weighted_signal": 0.67223,
+        "value": 12.9818
+      },
+      {
+        "feature": "bank_pair_freq",
+        "weighted_signal": 0.49867,
+        "value": 6.4708
+      },
+      {
+        "feature": "fan_out_ratio",
+        "weighted_signal": 0.28653,
+        "value": 0.5012
+      }
+    ],
+    "top_5_negative_features": [
+      {
+        "feature": "is_round_number",
+        "weighted_signal": 0.0,
+        "value": 0.0
+      },
+      {
+        "feature": "high_risk_channel",
+        "weighted_signal": 0.0,
+        "value": 0.0
+      },
+      {
+        "feature": "currency_risk",
+        "weighted_signal": 0.0,
+        "value": 0.0
+      },
+      {
+        "feature": "has_fx_conversion",
+        "weighted_signal": 0.0,
+        "value": 0.0
+      },
+      {
+        "feature": "fx_diff_ratio",
+        "weighted_signal": 0.0,
+        "value": 0.0
+      }
+    ],
+    "timestamp": "2026-05-14T12:21:26.805557",
+    "decision_action": "pass",
+    "reviewer_feedback": null,
+    "feature_snapshot": {
+      "amount_log_norm": 0.2089,
+      "is_round_number": 0.0,
+      "high_risk_channel": 0.0,
+      "currency_risk": 0.0,
+      "is_cross_border": 1.0,
+      "has_fx_conversion": 0.0,
+      "fx_diff_ratio": 0.0,
+      "is_high_value": 0.0,
+      "sender_activity": 12.9818,
+      "sender_avg_log": 12.806,
+      "sender_zscore": -0.0296,
+      "receiver_activity": 3.091,
+      "bank_pair_freq": 6.4708,
+      "txn_count_1h": 3055.0,
+      "txn_count_24h": 36241.0,
+      "fan_out_ratio": 0.5012,
+      "circular_flag": 0.0,
+      "amount_percentile_bank": 0.346
+    }
+  }
+]

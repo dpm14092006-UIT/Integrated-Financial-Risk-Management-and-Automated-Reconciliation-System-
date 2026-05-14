@@ -1,0 +1,241 @@
+{
+  "report_type": "Production Monitoring & Operations — V4-20M",
+  "model_version": "ibm-v4.0",
+  "generated_at": "2026-05-14T12:23:50.423394",
+  "elapsed_seconds": 21.9,
+  "psi_analysis": {
+    "amount_log_norm": {
+      "psi": 0.02607,
+      "status": "stable"
+    },
+    "is_round_number": {
+      "psi": 0.0,
+      "status": "stable"
+    },
+    "high_risk_channel": {
+      "psi": 0.0,
+      "status": "stable"
+    },
+    "currency_risk": {
+      "psi": 0.0,
+      "status": "stable"
+    },
+    "is_cross_border": {
+      "psi": 0.25118,
+      "status": "drift_critical"
+    },
+    "has_fx_conversion": {
+      "psi": 0.0,
+      "status": "stable"
+    },
+    "fx_diff_ratio": {
+      "psi": 0.0,
+      "status": "stable"
+    },
+    "is_high_value": {
+      "psi": 0.0,
+      "status": "stable"
+    },
+    "sender_activity": {
+      "psi": 0.25032,
+      "status": "drift_critical"
+    },
+    "sender_avg_log": {
+      "psi": 0.00437,
+      "status": "stable"
+    },
+    "sender_zscore": {
+      "psi": 0.10782,
+      "status": "warning"
+    },
+    "receiver_activity": {
+      "psi": 0.1325,
+      "status": "warning"
+    },
+    "bank_pair_freq": {
+      "psi": 0.21342,
+      "status": "warning"
+    },
+    "txn_count_1h": {
+      "psi": 0.09523,
+      "status": "stable"
+    },
+    "txn_count_24h": {
+      "psi": 0.0581,
+      "status": "stable"
+    },
+    "fan_out_ratio": {
+      "psi": 0.13787,
+      "status": "warning"
+    },
+    "circular_flag": {
+      "psi": 0.0,
+      "status": "stable"
+    },
+    "amount_percentile_bank": {
+      "psi": 0.00131,
+      "status": "stable"
+    }
+  },
+  "score_drift_baseline": {
+    "mean": 0.0511,
+    "std": 0.1931,
+    "p25": 0.0012,
+    "p50": 0.0016,
+    "p75": 0.0053,
+    "p90": 0.0249,
+    "p95": 0.3597,
+    "p99": 0.984,
+    "p999": 0.9973,
+    "fraud_mean_score": 0.9626,
+    "legit_mean_score": 0.0405,
+    "score_gap": 0.9221,
+    "drift_alert_thresholds": {
+      "p99_warn_if_above": 1.1808,
+      "mean_warn_if_above": 0.0664,
+      "mean_warn_if_below": 0.0358,
+      "score_gap_min": 0.6455
+    },
+    "alert_volume_baseline": {
+      "CRITICAL": {
+        "test_count": 291,
+        "daily_estimate": 582
+      },
+      "HIGH": {
+        "test_count": 1006,
+        "daily_estimate": 2012
+      },
+      "MEDIUM": {
+        "test_count": 522,
+        "daily_estimate": 1044
+      },
+      "LOW": {
+        "test_count": 48181,
+        "daily_estimate": 96362
+      }
+    }
+  },
+  "latency_benchmark": {
+    "single_transaction": {
+      "p50_ms": 95.57,
+      "p95_ms": 113.2,
+      "p99_ms": 139.99,
+      "mean_ms": 97.29
+    },
+    "batch_100_transactions": {
+      "p50_ms": 139.93,
+      "p95_ms": 160.11,
+      "p99_ms": 174.62,
+      "mean_ms": 141.56
+    },
+    "estimated_throughput_tps": 10.0,
+    "sla_p99_500ms": true,
+    "note": "Latency tính không bao gồm feature engineering pipeline — thêm ~5-20ms cho DuckDB/SQL features"
+  },
+  "feedback_loop": {
+    "purpose": "Cho phép compliance officer đánh dấu kết quả alert để cải thiện model",
+    "feedback_labels": {
+      "confirmed_fraud": "Alert đúng — đây là fraud thật. Dùng làm positive training example.",
+      "false_alert": "Alert sai — đây là legit. Dùng làm hard negative example.",
+      "needs_investigation": "Chưa rõ — escalate lên team AML.",
+      "unknown": "Không đủ thông tin để kết luận."
+    },
+    "data_flow": [
+      "1. Compliance officer review alert trong dashboard",
+      "2. Chọn feedback label (confirmed_fraud / false_alert / needs_investigation / unknown)",
+      "3. Hệ thống lưu: {txn_id, model_version, score, feedback_label, reviewer_id, timestamp}",
+      "4. Quality check: chỉ confirmed cases được đưa vào retraining data",
+      "5. Monthly batch: aggregate labeled cases, merge vào training pipeline",
+      "6. Retrain trigger nếu đủ N new labeled examples hoặc PSI > 0.25"
+    ],
+    "quality_gates": {
+      "min_labels_before_retrain": 1000,
+      "reviewer_agreement_threshold": 0.8,
+      "fraud_label_audit": "Random 10% confirmed_fraud được senior review"
+    },
+    "storage_schema": {
+      "transaction_id": "string",
+      "model_version": "string",
+      "feature_version": "string",
+      "score": "float",
+      "risk_tier": "string",
+      "feedback_label": "string (confirmed_fraud|false_alert|needs_investigation|unknown)",
+      "reviewer_id": "string",
+      "review_timestamp": "ISO8601",
+      "notes": "string|null"
+    },
+    "retrain_policy": {
+      "scheduled": "Mỗi 3-6 tháng với full pipeline rerun",
+      "trigger_based": "PSI > 0.25 trên bất kỳ feature nào, hoặc precision giảm > 10%",
+      "approval": "Cần sign-off từ Head of AML và Risk Officer trước khi deploy"
+    }
+  },
+  "rollback_circuit_breaker": {
+    "fallback_hierarchy": [
+      {
+        "level": 1,
+        "name": "Rule-based safety layer",
+        "when": "Model service down hoặc feature pipeline failure",
+        "action": "Dùng rule-based: amount > P95 + crypto channel + circular flag → block",
+        "note": "Không cần model, chạy in-memory, latency < 1ms"
+      },
+      {
+        "level": 2,
+        "name": "Previous stable V4-20M checkpoint",
+        "when": "Model drift detected hoặc accuracy degradation",
+        "action": "Load từ models/20m/checkpoints/ — bản train stable trước",
+        "note": "Rollback trong vòng 5 phút, không cần retrain"
+      },
+      {
+        "level": 3,
+        "name": "Manual review mode",
+        "when": "Không thể auto-decide",
+        "action": "Flag tất cả MEDIUM+ cho manual review, không auto-block",
+        "note": "Conservative mode: tăng FP nhưng giảm FN risk"
+      },
+      {
+        "level": 4,
+        "name": "Circuit breaker",
+        "when": "Alert volume tăng bất thường (>3x baseline)",
+        "action": "Tạm raise threshold lên 0.99 (chỉ CRITICAL được alert)",
+        "note": "Giảm alert flood, tránh analyst burnout"
+      }
+    ],
+    "circuit_breaker_rules": {
+      "alert_volume_3x": {
+        "trigger": "alert/hour > 3x baseline trong 2 giờ liên tiếp",
+        "action": "Raise threshold to 0.99, notify engineering",
+        "auto_resolve": "Khi alert/hour về < 2x baseline trong 1 giờ"
+      },
+      "missing_feature_high": {
+        "trigger": "missing_feature_rate > 5%",
+        "action": "Switch to default-safe feature handling (COALESCE→0), alert ops",
+        "auto_resolve": "Khi feature pipeline ổn định"
+      },
+      "latency_sla_breach": {
+        "trigger": "P99 latency > 500ms trong 10 phút",
+        "action": "Switch sang batch scoring (async), notify engineering",
+        "auto_resolve": "Khi latency P99 < 300ms trong 5 phút"
+      },
+      "precision_drop": {
+        "trigger": "Rolling precision (7-day) giảm > 15% so với baseline",
+        "action": "Disable auto-block, giữ manual review; trigger retrain review",
+        "auto_resolve": "Sau khi retrain và validate"
+      },
+      "strong_drift": {
+        "trigger": "PSI > 0.25 trên ≥ 3 features",
+        "action": "Notify team, schedule retrain, optionally raise threshold",
+        "auto_resolve": "Sau khi retrain với fresh data"
+      }
+    },
+    "rollback_steps": [
+      "1. Detect trigger (monitoring dashboard hoặc alert)",
+      "2. Notify: engineering + AML team via Slack/email",
+      "3. Execute fallback action theo level",
+      "4. Log: {timestamp, trigger, action, operator_id}",
+      "5. Monitor: xác nhận alert volume/latency ổn định",
+      "6. Root cause analysis trong 24h",
+      "7. Fix + test + deploy + sign-off trước khi revert fallback"
+    ]
+  }
+}

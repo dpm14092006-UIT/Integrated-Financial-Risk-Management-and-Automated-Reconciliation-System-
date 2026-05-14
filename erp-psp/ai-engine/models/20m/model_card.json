@@ -1,0 +1,126 @@
+{
+  "model_name": "Dangerous Transaction Detector V4-20M",
+  "model_version": "ibm-v4.0",
+  "model_type": "Stacking Ensemble (ExtraTrees + CatBoost + HistGBM + IsolationForest + LogisticRegression meta)",
+  "purpose": "Phát hiện và risk-scoring giao dịch tài chính nguy hiểm (AML/fraud detection)",
+  "owner": "AI Engine Team",
+  "last_updated": "2026-05-14",
+  "dataset": {
+    "name": "IBM AML HI-Large",
+    "version": "v4",
+    "size_raw": "~180 triệu transactions, 17GB Parquet",
+    "size_train": "14,000,000 rows (70% chronological split)",
+    "size_val": "3,000,000 rows (15%)",
+    "size_test": "3,000,002 rows (15% most recent — OOT)",
+    "fraud_rate_train": "1.128%",
+    "sampling_strategy": "Stratified: all fraud + random legitimate"
+  },
+  "features": {
+    "count": 18,
+    "list": [
+      "amount_log_norm",
+      "is_round_number",
+      "high_risk_channel",
+      "currency_risk",
+      "is_cross_border",
+      "has_fx_conversion",
+      "fx_diff_ratio",
+      "is_high_value",
+      "sender_activity",
+      "sender_avg_log",
+      "sender_zscore",
+      "receiver_activity",
+      "bank_pair_freq",
+      "txn_count_1h",
+      "txn_count_24h",
+      "fan_out_ratio",
+      "circular_flag",
+      "amount_percentile_bank"
+    ],
+    "categories": {
+      "row_level_8": [
+        "amount_log_norm",
+        "is_round_number",
+        "high_risk_channel",
+        "currency_risk",
+        "is_cross_border",
+        "has_fx_conversion",
+        "fx_diff_ratio",
+        "is_high_value"
+      ],
+      "sender_aggregate_3": [
+        "sender_activity",
+        "sender_avg_log",
+        "sender_zscore"
+      ],
+      "receiver_pair_2": [
+        "receiver_activity",
+        "bank_pair_freq"
+      ],
+      "window_3": [
+        "txn_count_1h",
+        "txn_count_24h",
+        "fan_out_ratio"
+      ],
+      "anomaly_2": [
+        "circular_flag",
+        "amount_percentile_bank"
+      ]
+    }
+  },
+  "performance": {
+    "roc_auc": 0.9908,
+    "f1_score": 0.5297,
+    "best_threshold": 0.9537,
+    "pr_auc": 0.4707,
+    "precision": 0.3994,
+    "recall": 0.7757,
+    "note": "Metrics trên test set (15% most recent — out-of-time)"
+  },
+  "threshold_strategy": {
+    "approach": "Multi-tier (không dùng single threshold trong production)",
+    "tiers": {
+      "CRITICAL": "score ≥ 0.99 → auto-block / review ngay",
+      "HIGH": "score 0.95–0.99 → manual review trong 4h",
+      "MEDIUM": "score 0.85–0.95 → secondary queue trong 24h",
+      "LOW": "score < 0.85 → pass / spot-check"
+    }
+  },
+  "limitations": [
+    "Typology labels inferred từ features — không có ground-truth typology trong HI-Large",
+    "Model không có temporal context (e.g., account age không trong dataset)",
+    "Adversarial attacks (deliberate fraud evasion) chưa được test đầy đủ",
+    "Threshold cần điều chỉnh theo fraud rate thực tế trong production",
+    "IsolationForest là unsupervised — không có per-class evaluation",
+    "Cross-border flag dựa trên from_bank/to_bank (không phải country thực tế)"
+  ],
+  "fairness": {
+    "subgroup_analysis": "Xem robustness_report.json (amount bucket, account type, channel)",
+    "known_bias": "Model có thể flag nhiều false positive cho high-volume merchant và payroll",
+    "mitigation": "Multi-tier threshold giảm thiểu FP impact; feedback loop từ compliance officer"
+  },
+  "monitoring": {
+    "psi_threshold_warning": 0.1,
+    "psi_threshold_critical": 0.25,
+    "score_drift_alert": "p99 score tăng > 20% so với baseline",
+    "precision_alert": "Precision giảm > 10% so với validation",
+    "dashboard": "Xem monitoring_report.json"
+  },
+  "retraining_policy": {
+    "scheduled": "3–6 tháng / lần",
+    "trigger_based": "PSI > 0.25 hoặc precision giảm mạnh",
+    "data_refresh": "Thêm labeled fraud cases từ compliance feedback",
+    "approval_needed": true
+  },
+  "artifact_paths": {
+    "extra_trees": "/Volumes/Data/FINANCE SYSTEM/.claude/worktrees/zealous-varahamihira-40e0a0/erp-psp/ai-engine/models/20m/extra_trees_model.joblib",
+    "catboost": "/Volumes/Data/FINANCE SYSTEM/.claude/worktrees/zealous-varahamihira-40e0a0/erp-psp/ai-engine/models/20m/catboost_model.cbm",
+    "histgbm": "/Volumes/Data/FINANCE SYSTEM/.claude/worktrees/zealous-varahamihira-40e0a0/erp-psp/ai-engine/models/20m/histgb_model.joblib",
+    "anomaly": "/Volumes/Data/FINANCE SYSTEM/.claude/worktrees/zealous-varahamihira-40e0a0/erp-psp/ai-engine/models/20m/anomaly_detector.joblib",
+    "meta_model": "/Volumes/Data/FINANCE SYSTEM/.claude/worktrees/zealous-varahamihira-40e0a0/erp-psp/ai-engine/models/20m/meta_model.joblib",
+    "manifest": "/Volumes/Data/FINANCE SYSTEM/.claude/worktrees/zealous-varahamihira-40e0a0/erp-psp/ai-engine/models/20m/manifest.json",
+    "threshold_cfg": "/Volumes/Data/FINANCE SYSTEM/.claude/worktrees/zealous-varahamihira-40e0a0/erp-psp/ai-engine/models/20m/threshold_config.json"
+  },
+  "leakage_check": "PASS - chronological split, train-only aggregate stats",
+  "trained_on": "IBM AML HI-Large (v4, Polars Parquet pipeline)"
+}

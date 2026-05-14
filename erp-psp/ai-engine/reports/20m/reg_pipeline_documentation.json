@@ -1,0 +1,114 @@
+{
+  "document_type": "Pipeline Documentation",
+  "title": "Tài liệu pipeline & artifact — V4-20M",
+  "date": "2026-05-14",
+  "data_provenance": {
+    "raw_data_source": "IBM AML HI-Large dataset",
+    "raw_data_path": "/Volumes/Data/FINANCE SYSTEM/erp-psp/data/HI-Large_Trans.parquet",
+    "processed_path": "/Volumes/Data/FINANCE SYSTEM/.claude/worktrees/zealous-varahamihira-40e0a0/erp-psp/ai-engine/data/20m",
+    "data_version": "HI-Large v4 (Parquet ZSTD, converted 2026-05-14)"
+  },
+  "training_pipeline": {
+    "convert_script": "ai-engine/scripts/convert_to_parquet.py",
+    "prepare_script": "ai-engine/scripts/prepare_ibm_dataset.py",
+    "train_script": "ai-engine/scripts/train_models.py",
+    "validate_script": "ai-engine/scripts/validate_v4_20m.py",
+    "explain_script": "ai-engine/scripts/explain_v4_20m.py",
+    "robustness_script": "ai-engine/scripts/robustness_v4_20m.py",
+    "monitoring_script": "ai-engine/scripts/monitoring_v4_20m.py"
+  },
+  "hyperparameters": {
+    "ExtraTrees": {
+      "n_estimators": 300,
+      "min_samples_leaf": 50,
+      "max_samples": 0.6
+    },
+    "CatBoost": {
+      "iterations": "up to 2000 (early stop)",
+      "depth": 8,
+      "lr": 0.03
+    },
+    "HistGBM": {
+      "max_iter": 1000,
+      "max_depth": 8,
+      "min_samples_leaf": 200
+    },
+    "IsolationForest": {
+      "n_estimators": 300,
+      "contamination": 0.027
+    },
+    "MetaLR": {
+      "C": 0.1,
+      "class_weight": "balanced"
+    }
+  },
+  "random_seeds": {
+    "all_models": 42
+  },
+  "model_artifacts": {
+    "directory": "/Volumes/Data/FINANCE SYSTEM/.claude/worktrees/zealous-varahamihira-40e0a0/erp-psp/ai-engine/models/20m",
+    "hashes_sha256_prefix16": {
+      "extra_trees_model.joblib": "925ddcc7e01de395",
+      "catboost_model.cbm": "60e37d4b724a958d",
+      "histgb_model.joblib": "6dabdf17660e3880",
+      "anomaly_detector.joblib": "cd544487b9713a9b",
+      "meta_model.joblib": "ac372838112307d4",
+      "manifest.json": "4624618c0227aae0"
+    },
+    "manifest": {
+      "model_version": "ibm-v4.0",
+      "features": [
+        "amount_log_norm",
+        "is_round_number",
+        "high_risk_channel",
+        "currency_risk",
+        "is_cross_border",
+        "has_fx_conversion",
+        "fx_diff_ratio",
+        "is_high_value",
+        "sender_activity",
+        "sender_avg_log",
+        "sender_zscore",
+        "receiver_activity",
+        "bank_pair_freq",
+        "txn_count_1h",
+        "txn_count_24h",
+        "fan_out_ratio",
+        "circular_flag",
+        "amount_percentile_bank"
+      ],
+      "n_features": 18,
+      "auc_roc": 0.9908,
+      "f1_score": 0.5297,
+      "best_threshold": 0.9537,
+      "base_models": [
+        "extra_trees",
+        "catboost",
+        "histgb",
+        "anomaly"
+      ],
+      "trained_on": "IBM AML HI-Large (v4, Polars Parquet pipeline)",
+      "leakage_check": "PASS - chronological split, train-only aggregate stats"
+    }
+  },
+  "environment": {
+    "python_version": "3.11.15",
+    "platform": "macOS-12.7.6-x86_64-i386-64bit",
+    "packages": {
+      "scikit-learn": "1.4.2",
+      "catboost": "1.2.8",
+      "polars": "0.20.18",
+      "duckdb": "0.10.2",
+      "shap": "0.47.2",
+      "numpy": "1.26.4",
+      "pandas": "3.0.2",
+      "joblib": "1.4.2",
+      "fastapi": "0.111.0"
+    }
+  },
+  "reproducibility": {
+    "can_retrain": true,
+    "command": ".venv/bin/python ai-engine/scripts/train_models.py --checkpoint --data-dir data/20m --models-dir models/20m",
+    "estimated_time": "~105 phút trên 8-core CPU, 48GB RAM"
+  }
+}
