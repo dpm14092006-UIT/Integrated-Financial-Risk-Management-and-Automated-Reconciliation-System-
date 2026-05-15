@@ -253,6 +253,19 @@ def _row_payload(row: dict[str, str]) -> str:
     return json.dumps(payload, ensure_ascii=False)
 
 
+def _unique_txn_ref(conn: duckdb.DuckDBPyConnection, txn_ref: str, row_number: int) -> str:
+    if not conn.execute("SELECT 1 FROM transactions WHERE txn_ref = ?", [txn_ref]).fetchone():
+        return txn_ref
+
+    base = txn_ref[:56]
+    suffix_seed = datetime.utcnow().strftime("%H%M%S%f")
+    for attempt in range(1, 50):
+        candidate = f"{base}-R{suffix_seed}{row_number:04d}{attempt:02d}"
+        if not conn.execute("SELECT 1 FROM transactions WHERE txn_ref = ?", [candidate]).fetchone():
+            return candidate
+    raise ValueError(f"Cannot generate unique txn_ref for duplicate {txn_ref}")
+
+
 @router.get("")
 async def list_transactions(
     conn: Annotated[duckdb.DuckDBPyConnection, Depends(get_db)],
@@ -423,7 +436,8 @@ async def import_transactions_csv(
     for row_number, row in enumerate(reader, start=2):
         try:
             normalized = {str(k).strip(): (v.strip() if isinstance(v, str) else v) for k, v in row.items() if k}
-            txn_ref = normalized["txn_ref"]
+            original_txn_ref = normalized["txn_ref"]
+            txn_ref = _unique_txn_ref(conn, original_txn_ref, row_number)
             duplicate = conn.execute(
                 "SELECT id, risk_score, risk_status FROM transactions WHERE txn_ref = ?",
                 [txn_ref],
@@ -495,6 +509,7 @@ async def import_transactions_csv(
                 performed_by=current_user["sub"],
                 field_name="import_csv",
                 new_value=f"{txn_ref}:{level}:{new_workflow}",
+                old_value=original_txn_ref if original_txn_ref != txn_ref else None,
                 reason=f"Imported from {file.filename}",
             )
 

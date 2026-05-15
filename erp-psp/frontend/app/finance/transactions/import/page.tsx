@@ -68,16 +68,17 @@ export default function TransactionImportPage() {
         </div>
       </div>
 
-      <div style={{ flex: 1, minHeight: 0, overflow: "auto", padding: "18px 18px 96px", display: "grid", gridTemplateColumns: "minmax(0, 1.4fr) minmax(360px, 1fr)", alignItems: "start", gap: 14 }}>
-        <div className="pn">
+      <div style={{ flex: 1, minHeight: 0, overflow: "auto", padding: "18px 18px 120px", display: "flex", flexDirection: "column", gap: 16 }}>
+        <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1.35fr) minmax(360px, .95fr)", alignItems: "start", gap: 16 }}>
+          <div className="pn" style={{ overflow: "visible" }}>
           <div className="pn-h"><div className="pn-t">Bước 1 · Chọn file CSV giao dịch</div></div>
           <div style={{ padding: 24 }}>
             <label style={{
               display: "block",
               border: "2px dashed var(--border2)",
               borderRadius: 8,
-              minHeight: 220,
-              padding: 36,
+              minHeight: 180,
+              padding: "34px 28px",
               textAlign: "center",
               cursor: "pointer",
               background: "var(--bg1)",
@@ -115,7 +116,7 @@ export default function TransactionImportPage() {
           </div>
         </div>
 
-        <div className="pn">
+        <div className="pn" style={{ overflow: "visible" }}>
           <div className="pn-h"><div className="pn-t">Luồng xử lý nghiệp vụ</div></div>
           <div style={{ padding: 18, display: "grid", gap: 12 }}>
             <FlowStep title="1. Import CSV" text="Tạo transaction ở trạng thái PRE_SCREENING / ML_SCORING." />
@@ -124,9 +125,10 @@ export default function TransactionImportPage() {
             <FlowStep title="4. Monitor" text="Theo dõi kết quả tại Transaction Monitor và Risk Review." />
           </div>
         </div>
+        </div>
 
         {result && (
-          <div className="pn" style={{ gridColumn: "1 / -1", marginBottom: 40 }}>
+          <div className="pn" style={{ marginBottom: 40, overflow: "visible" }}>
             <div className="pn-h"><div className="pn-t">Kết quả import</div></div>
             <div style={{ padding: 18 }}>
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 10 }}>
