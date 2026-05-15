@@ -15,6 +15,7 @@ import {
   Banknote,
   ArrowLeftRight,
   Upload,
+  ShieldAlert,
   type LucideIcon,
 } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -64,6 +65,12 @@ const SECTIONS: NavSection[] = [
     label: "Nhập · Đầu vào",
     items: [
       { href: "/finance/reconciliation/import", label: "Import sao kê", icon: Upload },
+    ],
+  },
+  {
+    label: "Kiểm soát rủi ro",
+    items: [
+      { href: "/finance/risk-review", label: "Xét duyệt MEDIUM", icon: ShieldAlert },
     ],
   },
 ];

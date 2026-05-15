@@ -7,6 +7,7 @@ import duckdb
 from fastapi import HTTPException, status
 
 from app.schemas.finance import AgingBucket, AgingReport, Invoice, InvoiceCreate
+from app.services import audit_service
 from app.services.ledger_service import VIRTUAL_BANK_ACCOUNTS, JournalLineInput, post_journal_entry
 
 
@@ -69,7 +70,7 @@ def create_invoice(conn: duckdb.DuckDBPyConnection, invoice: InvoiceCreate) -> I
             id, merchant_id, amount, currency, due_date, description, line_items,
             status, payment_ref, paid_at, created_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, 'DRAFT', NULL, NULL, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 'SENT', NULL, NULL, ?)
         """,
         [
             invoice_id,
@@ -81,6 +82,29 @@ def create_invoice(conn: duckdb.DuckDBPyConnection, invoice: InvoiceCreate) -> I
             json.dumps(invoice.line_items, default=str),
             now,
         ],
+    )
+    post_journal_entry(
+        conn,
+        entry_date=date.today(),
+        reference=f"INV-{invoice_id}",
+        description=f"AR invoice issued for merchant {invoice.merchant_id}",
+        created_by="system",
+        currency=invoice.currency,
+        lines=[
+            JournalLineInput(account_code="131", debit=invoice.amount, memo="Merchant receivable recognized"),
+            JournalLineInput(account_code="511", credit=invoice.amount, memo="Fee revenue recognized"),
+        ],
+        auto_post=True,
+    )
+    audit_service.log(
+        conn,
+        entity_type="invoice",
+        entity_id=invoice_id,
+        action="CREATE",
+        performed_by="system",
+        field_name="status",
+        new_value="SENT",
+        reason=f"AR invoice created for merchant {invoice.merchant_id}",
     )
     return _get_invoice(conn, invoice_id)
 
@@ -126,11 +150,23 @@ def mark_paid(conn: duckdb.DuckDBPyConnection, invoice_id: UUID, payment_ref: st
             ),
             JournalLineInput(account_code="131", credit=invoice.amount, memo="Merchant receivable cleared"),
         ],
+        auto_post=True,
     )
 
     conn.execute(
         "UPDATE invoices SET status = 'PAID', payment_ref = ?, paid_at = ? WHERE id = ?",
         [payment_ref, utcnow(), invoice_id],
+    )
+    audit_service.log(
+        conn,
+        entity_type="invoice",
+        entity_id=invoice_id,
+        action="UPDATE",
+        performed_by=paid_by,
+        field_name="status",
+        old_value=invoice.status,
+        new_value="PAID",
+        reason=f"Payment ref {payment_ref}",
     )
     return _get_invoice(conn, invoice_id)
 

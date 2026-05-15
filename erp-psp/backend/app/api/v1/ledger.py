@@ -13,16 +13,20 @@ from app.core.rbac import Role, get_current_user, require_role
 from app.schemas.ledger import (
     AccountStatement,
     AuditTrailRow,
+    BalanceSheet,
     BlacklistEntry,
     BlacklistEntryCreate,
+    CashFlowStatement,
     FiscalPeriod,
     FiscalPeriodUnlockRequest,
+    IncomeStatement,
     JournalApproveRequest,
     JournalEntry,
     JournalEntryCreate,
     JournalEntryDraftCreate,
     JournalRejectRequest,
     JournalReverseRequest,
+    SubledgerReconciliation,
     TrialBalance,
 )
 from app.services import audit_service
@@ -32,6 +36,11 @@ from app.services.ledger_service import (
     create_draft,
     create_reversing_entry,
     get_account_statement,
+    get_ap_gl_reconciliation,
+    get_ar_gl_reconciliation,
+    get_balance_sheet,
+    get_cash_flow_statement,
+    get_income_statement,
     get_trial_balance,
     lock_fiscal_period,
     post_journal_entry,
@@ -255,6 +264,73 @@ async def read_account_statement(
     to_date: date = Query(...),
 ):
     return get_account_statement(conn, account_id=account_id, from_date=from_date, to_date=to_date)
+
+
+@router.get(
+    "/reports/balance-sheet",
+    response_model=BalanceSheet,
+    dependencies=[Depends(require_role(Role.CFO, Role.FINANCE, Role.CHIEF_ACCOUNTANT))],
+)
+async def read_balance_sheet(
+    conn: Annotated[duckdb.DuckDBPyConnection, Depends(get_db)],
+    as_of: date = Query(...),
+    currency: str = Query(default="VND"),
+):
+    return get_balance_sheet(conn, as_of=as_of, currency=currency)
+
+
+@router.get(
+    "/reports/income-statement",
+    response_model=IncomeStatement,
+    dependencies=[Depends(require_role(Role.CFO, Role.FINANCE, Role.CHIEF_ACCOUNTANT))],
+)
+async def read_income_statement(
+    conn: Annotated[duckdb.DuckDBPyConnection, Depends(get_db)],
+    from_date: date = Query(...),
+    to_date: date = Query(...),
+    currency: str = Query(default="VND"),
+):
+    return get_income_statement(conn, from_date=from_date, to_date=to_date, currency=currency)
+
+
+@router.get(
+    "/reports/cash-flow",
+    response_model=CashFlowStatement,
+    dependencies=[Depends(require_role(Role.CFO, Role.FINANCE, Role.CHIEF_ACCOUNTANT))],
+)
+async def read_cash_flow(
+    conn: Annotated[duckdb.DuckDBPyConnection, Depends(get_db)],
+    from_date: date = Query(...),
+    to_date: date = Query(...),
+    currency: str = Query(default="VND"),
+):
+    return get_cash_flow_statement(conn, from_date=from_date, to_date=to_date, currency=currency)
+
+
+@router.get(
+    "/reports/ar-gl-reconciliation",
+    response_model=SubledgerReconciliation,
+    dependencies=[Depends(require_role(Role.CFO, Role.FINANCE, Role.CHIEF_ACCOUNTANT))],
+)
+async def read_ar_gl_reconciliation(
+    conn: Annotated[duckdb.DuckDBPyConnection, Depends(get_db)],
+    as_of: date = Query(...),
+    currency: str = Query(default="VND"),
+):
+    return get_ar_gl_reconciliation(conn, as_of=as_of, currency=currency)
+
+
+@router.get(
+    "/reports/ap-gl-reconciliation",
+    response_model=SubledgerReconciliation,
+    dependencies=[Depends(require_role(Role.CFO, Role.FINANCE, Role.CHIEF_ACCOUNTANT))],
+)
+async def read_ap_gl_reconciliation(
+    conn: Annotated[duckdb.DuckDBPyConnection, Depends(get_db)],
+    as_of: date = Query(...),
+    currency: str = Query(default="VND"),
+):
+    return get_ap_gl_reconciliation(conn, as_of=as_of, currency=currency)
 
 
 # ── FISCAL PERIODS ────────────────────────────────────────────────────────────

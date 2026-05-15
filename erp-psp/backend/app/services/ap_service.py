@@ -6,6 +6,7 @@ import duckdb
 from fastapi import HTTPException, status
 
 from app.schemas.finance import Bill, BillCreate, ForecastDay, PaymentForecast
+from app.services import audit_service
 from app.services.ledger_service import VIRTUAL_BANK_ACCOUNTS, JournalLineInput, post_journal_entry
 
 # Fix: map bill category to the correct expense account code.
@@ -99,6 +100,16 @@ def create_bill(conn: duckdb.DuckDBPyConnection, bill: BillCreate) -> Bill:
             utcnow(),
         ],
     )
+    audit_service.log(
+        conn,
+        entity_type="bill",
+        entity_id=bill_id,
+        action="CREATE",
+        performed_by="system",
+        field_name="status",
+        new_value="PENDING",
+        reason=f"AP bill created for vendor {bill.vendor_id}",
+    )
     return _get_bill(conn, bill_id)
 
 
@@ -123,9 +134,37 @@ def approve_bill(conn: duckdb.DuckDBPyConnection, bill_id: UUID, approver_id: st
     if bill.status != "PENDING":
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Only PENDING bills can be approved")
 
+    expense_account_code = _expense_account_for_category(bill.category)
+    post_journal_entry(
+        conn,
+        entry_date=date.today(),
+        reference=bill.bill_ref,
+        description=f"AP liability recognition for bill {bill.bill_ref}",
+        created_by=approver_id,
+        currency=bill.currency,
+        lines=[
+            JournalLineInput(
+                account_code=expense_account_code,
+                debit=bill.amount,
+                memo=f"{bill.category} expense recognized",
+            ),
+            JournalLineInput(account_code="331", credit=bill.amount, memo="Vendor payable recognized"),
+        ],
+        auto_post=True,
+    )
     conn.execute(
         "UPDATE bills SET status = 'APPROVED', approved_by = ?, approved_at = ? WHERE id = ?",
         [approver_id, utcnow(), bill_id],
+    )
+    audit_service.log(
+        conn,
+        entity_type="bill",
+        entity_id=bill_id,
+        action="APPROVE",
+        performed_by=approver_id,
+        field_name="status",
+        old_value=bill.status,
+        new_value="APPROVED",
     )
     return _get_bill(conn, bill_id)
 
@@ -137,7 +176,6 @@ def mark_bill_paid(conn: duckdb.DuckDBPyConnection, bill_id: UUID, paid_by: str)
     if bill.status != "APPROVED":
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Only APPROVED bills can be paid")
 
-    expense_account_code = _expense_account_for_category(bill.category)
     bank_account_code = _bank_account_for_currency(bill.currency)
     post_journal_entry(
         conn,
@@ -147,20 +185,28 @@ def mark_bill_paid(conn: duckdb.DuckDBPyConnection, bill_id: UUID, paid_by: str)
         created_by=paid_by,
         currency=bill.currency,
         lines=[
-            JournalLineInput(
-                account_code=expense_account_code,
-                debit=bill.amount,
-                memo=f"{bill.category} expense",
-            ),
+            JournalLineInput(account_code="331", debit=bill.amount, memo="Vendor payable cleared"),
             JournalLineInput(
                 account_code=bank_account_code,
                 credit=bill.amount,
                 memo=f"{bill.currency} cash paid",
             ),
         ],
+        auto_post=True,
     )
 
     conn.execute("UPDATE bills SET status = 'PAID', paid_at = ? WHERE id = ?", [utcnow(), bill_id])
+    audit_service.log(
+        conn,
+        entity_type="bill",
+        entity_id=bill_id,
+        action="UPDATE",
+        performed_by=paid_by,
+        field_name="status",
+        old_value=bill.status,
+        new_value="PAID",
+        reason=f"Payment ref {bill.bill_ref}",
+    )
     return _get_bill(conn, bill_id)
 
 

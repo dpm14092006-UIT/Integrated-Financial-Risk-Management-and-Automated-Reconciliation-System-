@@ -9,7 +9,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
 from app.core.dependencies import get_db
-from app.core.rbac import Role, require_role
+from app.core.rbac import Role, get_current_user, require_role
+from app.services import audit_service
 
 
 router = APIRouter(
@@ -92,6 +93,19 @@ def _get_transaction(conn: duckdb.DuckDBPyConnection, transaction_id: str) -> di
     return rows[0]
 
 
+def _ensure_transaction_mutable(transaction: dict[str, Any]) -> None:
+    if transaction["ledger_status"] in {"POSTED", "REVERSED"}:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Posted financial transactions are immutable; create a reversal or adjustment instead",
+        )
+    if transaction["transaction_status"] in {"COMPLETED", "CLOSED"}:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Completed financial transactions are locked; create a reversal or adjustment instead",
+        )
+
+
 def _insert_transaction_row(conn: duckdb.DuckDBPyConnection, row: dict[str, Any]) -> None:
     conn.execute(
         """
@@ -144,6 +158,8 @@ async def list_transactions(
     currency: str | None = Query(None),
     channel: str | None = Query(None),
     direction: str | None = Query(None),
+    workflow_status: str | None = Query(None),
+    risk_level: str | None = Query(None),
 ) -> dict[str, Any]:
     clauses: list[str] = []
     params: list[Any] = []
@@ -172,6 +188,21 @@ async def list_transactions(
         clauses.append("direction = ?")
         params.append(direction.upper())
 
+    if workflow_status:
+        clauses.append("workflow_status = ?")
+        params.append(workflow_status.upper())
+
+    if risk_level:
+        level = risk_level.upper()
+        if level == "CRITICAL":
+            clauses.append("risk_score >= 0.85")
+        elif level == "HIGH":
+            clauses.append("risk_score >= 0.60 AND risk_score < 0.85")
+        elif level == "MEDIUM":
+            clauses.append("risk_score >= 0.35 AND risk_score < 0.60")
+        elif level == "LOW":
+            clauses.append("(risk_score < 0.35 OR risk_score IS NULL)")
+
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
 
     total = conn.execute(f"SELECT COUNT(*) FROM transactions {where}", params).fetchone()[0]
@@ -194,11 +225,16 @@ async def list_transactions(
               transaction_status,
               ledger_status,
               risk_status,
+              workflow_status,
+              compliance_status,
+              classification,
               risk_score,
+              risk_reason_codes,
+              raw_payload,
               created_at
             FROM transactions
             {where}
-            ORDER BY txn_date DESC, txn_ref DESC
+            ORDER BY risk_score DESC NULLS LAST, txn_date DESC
             LIMIT ? OFFSET ?
             """,
             [*params, limit, offset],
@@ -212,6 +248,7 @@ async def list_transactions(
 async def create_transaction(
     payload: TransactionCreate,
     conn: Annotated[duckdb.DuckDBPyConnection, Depends(get_db)],
+    current_user: Annotated[dict, Depends(get_current_user)],
 ) -> dict[str, Any]:
     data = _normalize_payload(payload.model_dump())
     transaction_id = conn.execute("SELECT uuid()").fetchone()[0]
@@ -242,6 +279,15 @@ async def create_transaction(
         )
     except duckdb.ConstraintException as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    audit_service.log(
+        conn,
+        entity_type="transaction",
+        entity_id=str(transaction_id),
+        action="CREATE",
+        performed_by=current_user["sub"],
+        field_name="txn_ref",
+        new_value=data["txn_ref"],
+    )
     return _get_transaction(conn, str(transaction_id))
 
 
@@ -250,8 +296,10 @@ async def update_transaction(
     transaction_id: str,
     payload: TransactionUpdate,
     conn: Annotated[duckdb.DuckDBPyConnection, Depends(get_db)],
+    current_user: Annotated[dict, Depends(get_current_user)],
 ) -> dict[str, Any]:
     existing = _get_transaction(conn, transaction_id)
+    _ensure_transaction_mutable(existing)
     data = _normalize_payload(payload.model_dump(exclude_unset=True))
     if not data:
         return existing
@@ -269,6 +317,17 @@ async def update_transaction(
         _insert_transaction_row(conn, updated)
     except duckdb.ConstraintException as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    for field, new_value in data.items():
+        audit_service.log(
+            conn,
+            entity_type="transaction",
+            entity_id=transaction_id,
+            action="UPDATE",
+            performed_by=current_user["sub"],
+            field_name=field,
+            old_value=existing.get(field),
+            new_value=new_value,
+        )
     return _get_transaction(conn, transaction_id)
 
 
@@ -276,7 +335,119 @@ async def update_transaction(
 async def delete_transaction(
     transaction_id: str,
     conn: Annotated[duckdb.DuckDBPyConnection, Depends(get_db)],
+    current_user: Annotated[dict, Depends(get_current_user)],
 ) -> dict[str, bool]:
-    _get_transaction(conn, transaction_id)
+    existing = _get_transaction(conn, transaction_id)
+    _ensure_transaction_mutable(existing)
     conn.execute("DELETE FROM transactions WHERE id = ?", [transaction_id])
+    audit_service.log(
+        conn,
+        entity_type="transaction",
+        entity_id=transaction_id,
+        action="DELETE",
+        performed_by=current_user["sub"],
+        field_name="txn_ref",
+        old_value=existing["txn_ref"],
+        reason="Manual transaction deletion before financial completion",
+    )
     return {"deleted": True}
+
+
+# ─── Review endpoint ──────────────────────────────────────────────────────────
+
+class ReviewRequest(BaseModel):
+    action: str  # "APPROVE" | "REJECT"
+    notes: str | None = None
+
+
+@router.post("/{transaction_id}/review")
+async def review_transaction(
+    transaction_id: str,
+    payload: ReviewRequest,
+    conn: Annotated[duckdb.DuckDBPyConnection, Depends(get_db)],
+    current_user: Annotated[dict, Depends(get_current_user)],
+) -> dict[str, Any]:
+    """
+    Workflow review endpoint.
+
+    CHIEF_ACCOUNTANT reviewing MEDIUM:
+      APPROVE → workflow_status=RESOLVED, transaction_status=COMPLETED
+      REJECT  → workflow_status=CFO_REVIEW (escalate to CFO)
+
+    CFO reviewing HIGH or escalated MEDIUM (CFO_REVIEW):
+      APPROVE → workflow_status=RESOLVED, transaction_status=COMPLETED
+      REJECT  → workflow_status=ESCALATED, compliance_status=FLAGGED
+    """
+    action = payload.action.upper()
+    if action not in {"APPROVE", "REJECT"}:
+        raise HTTPException(status_code=400, detail="action must be APPROVE or REJECT")
+
+    existing = _get_transaction(conn, transaction_id)
+    role = current_user.get("role", "").upper()
+    risk_score = existing.get("risk_score") or 0.0
+
+    def risk_level(score: float) -> str:
+        if score >= 0.85: return "CRITICAL"
+        if score >= 0.60: return "HIGH"
+        if score >= 0.35: return "MEDIUM"
+        return "LOW"
+
+    level = risk_level(risk_score)
+    wf = existing.get("workflow_status", "")
+
+    # Permission check
+    if role in ("CHIEF_ACCOUNTANT", "ADMIN") and level == "MEDIUM":
+        reviewer = "CHIEF_ACCOUNTANT"
+    elif role in ("CFO", "ADMIN") and (level in ("HIGH", "CRITICAL") or wf == "CFO_REVIEW"):
+        reviewer = "CFO"
+    else:
+        raise HTTPException(
+            status_code=403,
+            detail=f"Role '{role}' cannot review a {level} transaction in state '{wf}'"
+        )
+
+    # Determine new statuses
+    if action == "APPROVE":
+        new_workflow = "RESOLVED"
+        new_txn_status = "COMPLETED"
+        new_risk_status = "SCORED"
+        new_compliance = existing.get("compliance_status", "NOT_APPLICABLE")
+    else:  # REJECT
+        if reviewer == "CHIEF_ACCOUNTANT":
+            new_workflow = "CFO_REVIEW"
+            new_txn_status = existing["transaction_status"]
+            new_risk_status = "UNDER_REVIEW"
+            new_compliance = existing.get("compliance_status", "NOT_APPLICABLE")
+        else:  # CFO rejects
+            new_workflow = "ESCALATED"
+            new_txn_status = existing["transaction_status"]
+            new_risk_status = "UNDER_REVIEW"
+            new_compliance = "FLAGGED"
+
+    updated = {
+        **existing,
+        "workflow_status": new_workflow,
+        "transaction_status": new_txn_status,
+        "risk_status": new_risk_status,
+        "compliance_status": new_compliance,
+    }
+
+    conn.execute("DELETE FROM transactions WHERE id = ?", [transaction_id])
+    try:
+        _insert_transaction_row(conn, updated)
+    except duckdb.ConstraintException as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    audit_service.log(
+        conn,
+        entity_type="transaction",
+        entity_id=transaction_id,
+        action=f"REVIEW_{action}",
+        performed_by=current_user["sub"],
+        field_name="workflow_status",
+        old_value=wf,
+        new_value=new_workflow,
+        reason=payload.notes or f"{reviewer} {action.lower()}d via review endpoint",
+    )
+
+    return _get_transaction(conn, transaction_id)

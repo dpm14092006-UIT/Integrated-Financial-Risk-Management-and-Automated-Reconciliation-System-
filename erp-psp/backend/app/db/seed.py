@@ -20,6 +20,7 @@ def seed_psp_data(conn: duckdb.DuckDBPyConnection) -> None:
     _seed_accounts(conn)
     _seed_users(conn)
     _seed_merchants(conn)
+    _seed_fi_organization(conn)
     _seed_fiscal_periods(conn)
     _seed_approval_thresholds(conn)
     _seed_recon_tolerance(conn)
@@ -132,6 +133,65 @@ def _seed_merchants(conn: duckdb.DuckDBPyConnection) -> None:
             WHERE NOT EXISTS (SELECT 1 FROM merchant_counterparties WHERE merchant_code = ?)
             """,
             [str(uuid4()), *merchant, utcnow(), merchant[0]],
+        )
+
+
+def _seed_fi_organization(conn: duckdb.DuckDBPyConnection) -> None:
+    conn.execute(
+        """
+        INSERT INTO company_codes (code, name, country, currency, is_active, created_at)
+        SELECT 'PSP_VN', 'Sentinel PSP Vietnam', 'VN', 'VND', TRUE, ?
+        WHERE NOT EXISTS (SELECT 1 FROM company_codes WHERE code = 'PSP_VN')
+        """,
+        [utcnow()],
+    )
+    conn.execute(
+        """
+        INSERT INTO business_areas (code, name, company_code, is_active, created_at)
+        SELECT 'PAYMENTS', 'Fintech Payments', 'PSP_VN', TRUE, ?
+        WHERE NOT EXISTS (SELECT 1 FROM business_areas WHERE code = 'PAYMENTS')
+        """,
+        [utcnow()],
+    )
+    conn.execute(
+        """
+        INSERT INTO credit_control_areas (code, name, currency, credit_limit, exposure, is_active, created_at)
+        SELECT 'PSP_CREDIT', 'PSP Merchant Credit Control', 'VND', 5000000000, 0, TRUE, ?
+        WHERE NOT EXISTS (SELECT 1 FROM credit_control_areas WHERE code = 'PSP_CREDIT')
+        """,
+        [utcnow()],
+    )
+    conn.execute(
+        """
+        INSERT INTO customer_master (
+            customer_id, name, company_code, credit_control_area,
+            credit_limit, payment_terms_days, is_active, created_at
+        )
+        SELECT merchant_code, name, 'PSP_VN', 'PSP_CREDIT',
+               1000000000, 30, TRUE, ?
+        FROM merchant_counterparties m
+        WHERE NOT EXISTS (
+            SELECT 1 FROM customer_master c WHERE c.customer_id = m.merchant_code
+        )
+        """,
+        [utcnow()],
+    )
+    vendors = [
+        ("VND_BANK_FEE", "Vietnam Bank Fee Vendors", 15),
+        ("CARD_NETWORK", "Card Network Vendors", 15),
+        ("OPS_VENDOR", "Operations Vendors", 30),
+        ("TECH_VENDOR", "Technology Vendors", 30),
+    ]
+    for vendor_id, name, terms in vendors:
+        conn.execute(
+            """
+            INSERT INTO vendor_master (
+                vendor_id, name, company_code, payment_terms_days, is_active, created_at
+            )
+            SELECT ?, ?, 'PSP_VN', ?, TRUE, ?
+            WHERE NOT EXISTS (SELECT 1 FROM vendor_master WHERE vendor_id = ?)
+            """,
+            [vendor_id, name, terms, utcnow(), vendor_id],
         )
 
 

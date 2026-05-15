@@ -107,6 +107,68 @@ class TrialBalance(BaseModel):
     is_balanced: bool = False
 
 
+class FinancialStatementLine(BaseModel):
+    code: Optional[str] = None
+    label: str
+    account_type: Optional[str] = None
+    amount: Decimal = Decimal("0")
+
+
+class BalanceSheet(BaseModel):
+    as_of: date
+    currency: str
+    assets: list[FinancialStatementLine]
+    liabilities: list[FinancialStatementLine]
+    equity: list[FinancialStatementLine]
+    total_assets: Decimal = Decimal("0")
+    total_liabilities: Decimal = Decimal("0")
+    total_equity: Decimal = Decimal("0")
+    accounting_equation_balanced: bool = False
+
+
+class IncomeStatement(BaseModel):
+    from_date: date
+    to_date: date
+    currency: str
+    revenue: list[FinancialStatementLine]
+    expenses: list[FinancialStatementLine]
+    total_revenue: Decimal = Decimal("0")
+    total_expenses: Decimal = Decimal("0")
+    net_income: Decimal = Decimal("0")
+
+
+class CashFlowStatement(BaseModel):
+    from_date: date
+    to_date: date
+    currency: str
+    operating: list[FinancialStatementLine]
+    investing: list[FinancialStatementLine]
+    financing: list[FinancialStatementLine]
+    total_operating: Decimal = Decimal("0")
+    total_investing: Decimal = Decimal("0")
+    total_financing: Decimal = Decimal("0")
+    net_cash_flow: Decimal = Decimal("0")
+
+
+class SubledgerReconciliationRow(BaseModel):
+    reference: str
+    subledger_amount: Decimal = Decimal("0")
+    gl_amount: Decimal = Decimal("0")
+    difference: Decimal = Decimal("0")
+    status: str
+
+
+class SubledgerReconciliation(BaseModel):
+    report_type: str
+    as_of: date
+    currency: str
+    rows: list[SubledgerReconciliationRow]
+    total_subledger: Decimal = Decimal("0")
+    total_gl: Decimal = Decimal("0")
+    difference: Decimal = Decimal("0")
+    is_reconciled: bool = False
+
+
 # ── ACCOUNT STATEMENT ─────────────────────────────────────────────────────────
 
 class StatementRow(BaseModel):

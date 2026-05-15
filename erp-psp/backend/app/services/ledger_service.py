@@ -23,11 +23,17 @@ from app.core.event_publisher import EventPublisher
 from app.core.events import JournalPostedEvent
 from app.schemas.ledger import (
     AccountStatement,
+    BalanceSheet,
+    CashFlowStatement,
+    FinancialStatementLine,
+    IncomeStatement,
     JournalEntry,
     JournalEntryCreate,
     JournalLine,
     JournalLineCreate,
     StatementRow,
+    SubledgerReconciliation,
+    SubledgerReconciliationRow,
     TrialBalance,
     TrialBalanceRow,
 )
@@ -402,10 +408,10 @@ def get_trial_balance(
         """
         SELECT
             a.code, a.name, a.account_type,
-            COALESCE(SUM(jl.debit * jl.exchange_rate), 0) as total_debit,
-            COALESCE(SUM(jl.credit * jl.exchange_rate), 0) as total_credit,
-            COALESCE(SUM(jl.debit * jl.exchange_rate), 0) -
-            COALESCE(SUM(jl.credit * jl.exchange_rate), 0) as net_balance
+            COALESCE(SUM(CASE WHEN je.id IS NOT NULL THEN jl.debit * jl.exchange_rate ELSE 0 END), 0) as total_debit,
+            COALESCE(SUM(CASE WHEN je.id IS NOT NULL THEN jl.credit * jl.exchange_rate ELSE 0 END), 0) as total_credit,
+            COALESCE(SUM(CASE WHEN je.id IS NOT NULL THEN jl.debit * jl.exchange_rate ELSE 0 END), 0) -
+            COALESCE(SUM(CASE WHEN je.id IS NOT NULL THEN jl.credit * jl.exchange_rate ELSE 0 END), 0) as net_balance
         FROM accounts a
         LEFT JOIN journal_lines jl
             ON a.id = jl.account_id AND jl.currency = ?
@@ -439,6 +445,160 @@ def get_trial_balance(
         total_debit=total_debit, total_credit=total_credit,
         is_balanced=abs(total_debit - total_credit) < DOUBLE_ENTRY_TOLERANCE,
     )
+
+
+def get_balance_sheet(
+    conn: duckdb.DuckDBPyConnection,
+    as_of: date,
+    currency: str = "VND",
+) -> BalanceSheet:
+    lines = _posted_account_balances(conn, as_of=as_of, currency=currency)
+    assets = [
+        _statement_line(row, row["debit"] - row["credit"])
+        for row in lines
+        if row["account_type"] == "ASSET"
+    ]
+    liabilities = [
+        _statement_line(row, row["credit"] - row["debit"])
+        for row in lines
+        if row["account_type"] == "LIABILITY"
+    ]
+    equity = [
+        _statement_line(row, row["credit"] - row["debit"])
+        for row in lines
+        if row["account_type"] == "EQUITY"
+    ]
+    revenue_total = sum(
+        (row["credit"] - row["debit"] for row in lines if row["account_type"] == "REVENUE"),
+        Decimal("0"),
+    )
+    expense_total = sum(
+        (row["debit"] - row["credit"] for row in lines if row["account_type"] == "EXPENSE"),
+        Decimal("0"),
+    )
+    current_earnings = revenue_total - expense_total
+    if current_earnings:
+        equity.append(
+            FinancialStatementLine(
+                code="CURRENT_EARNINGS",
+                label="Current period earnings",
+                account_type="EQUITY",
+                amount=current_earnings,
+            )
+        )
+
+    total_assets = sum((line.amount for line in assets), Decimal("0"))
+    total_liabilities = sum((line.amount for line in liabilities), Decimal("0"))
+    total_equity = sum((line.amount for line in equity), Decimal("0"))
+    return BalanceSheet(
+        as_of=as_of,
+        currency=currency,
+        assets=assets,
+        liabilities=liabilities,
+        equity=equity,
+        total_assets=total_assets,
+        total_liabilities=total_liabilities,
+        total_equity=total_equity,
+        accounting_equation_balanced=abs(total_assets - total_liabilities - total_equity) < DOUBLE_ENTRY_TOLERANCE,
+    )
+
+
+def get_income_statement(
+    conn: duckdb.DuckDBPyConnection,
+    from_date: date,
+    to_date: date,
+    currency: str = "VND",
+) -> IncomeStatement:
+    rows = _posted_account_balances(conn, as_of=to_date, currency=currency, from_date=from_date)
+    revenue = [
+        _statement_line(row, row["credit"] - row["debit"])
+        for row in rows
+        if row["account_type"] == "REVENUE"
+    ]
+    expenses = [
+        _statement_line(row, row["debit"] - row["credit"])
+        for row in rows
+        if row["account_type"] == "EXPENSE"
+    ]
+    total_revenue = sum((line.amount for line in revenue), Decimal("0"))
+    total_expenses = sum((line.amount for line in expenses), Decimal("0"))
+    return IncomeStatement(
+        from_date=from_date,
+        to_date=to_date,
+        currency=currency,
+        revenue=revenue,
+        expenses=expenses,
+        total_revenue=total_revenue,
+        total_expenses=total_expenses,
+        net_income=total_revenue - total_expenses,
+    )
+
+
+def get_cash_flow_statement(
+    conn: duckdb.DuckDBPyConnection,
+    from_date: date,
+    to_date: date,
+    currency: str = "VND",
+) -> CashFlowStatement:
+    rows = conn.execute(
+        """
+        SELECT a.code, a.name, a.account_type,
+               COALESCE(SUM(CASE WHEN je.id IS NOT NULL THEN jl.debit * jl.exchange_rate ELSE 0 END), 0) AS debit,
+               COALESCE(SUM(CASE WHEN je.id IS NOT NULL THEN jl.credit * jl.exchange_rate ELSE 0 END), 0) AS credit
+        FROM accounts a
+        JOIN journal_lines jl ON a.id = jl.account_id
+        JOIN journal_entries je ON jl.entry_id = je.id
+        WHERE je.status = 'POSTED'
+          AND je.entry_date BETWEEN ? AND ?
+          AND jl.currency = ?
+          AND (a.code LIKE '111%' OR a.code LIKE '112%' OR a.code LIKE '113%')
+        GROUP BY a.code, a.name, a.account_type
+        ORDER BY a.code
+        """,
+        [from_date, to_date, currency],
+    ).fetchall()
+    operating = [
+        FinancialStatementLine(
+            code=row[0],
+            label=row[1],
+            account_type=row[2],
+            amount=_as_decimal(row[3]) - _as_decimal(row[4]),
+        )
+        for row in rows
+    ]
+    total_operating = sum((line.amount for line in operating), Decimal("0"))
+    return CashFlowStatement(
+        from_date=from_date,
+        to_date=to_date,
+        currency=currency,
+        operating=operating,
+        investing=[],
+        financing=[],
+        total_operating=total_operating,
+        total_investing=Decimal("0"),
+        total_financing=Decimal("0"),
+        net_cash_flow=total_operating,
+    )
+
+
+def get_ar_gl_reconciliation(
+    conn: duckdb.DuckDBPyConnection,
+    as_of: date,
+    currency: str = "VND",
+) -> SubledgerReconciliation:
+    subledger = _open_invoice_total(conn, as_of=as_of, currency=currency)
+    gl_balance = _account_balance(conn, code="131", as_of=as_of, currency=currency, normal="DEBIT")
+    return _subledger_report("AR", as_of, currency, subledger, gl_balance)
+
+
+def get_ap_gl_reconciliation(
+    conn: duckdb.DuckDBPyConnection,
+    as_of: date,
+    currency: str = "VND",
+) -> SubledgerReconciliation:
+    subledger = _open_bill_total(conn, as_of=as_of, currency=currency)
+    gl_balance = _account_balance(conn, code="331", as_of=as_of, currency=currency, normal="CREDIT")
+    return _subledger_report("AP", as_of, currency, subledger, gl_balance)
 
 
 def get_account_statement(
@@ -690,7 +850,7 @@ def _validate_entry(entry: JournalEntryCreate) -> None:
     total_credit = Decimal("0")
     for line in entry.lines:
         if line.debit > 0 and line.credit > 0:
-            raise ValueError("Một dòng không thể có cả debit và credit > 0")
+            raise ValueError("Line cannot have both debit and credit > 0")
         if line.debit <= 0 and line.credit <= 0:
             raise ValueError("Một dòng phải có debit hoặc credit > 0")
         total_debit += _as_decimal(line.debit)
@@ -698,7 +858,7 @@ def _validate_entry(entry: JournalEntryCreate) -> None:
 
     if abs(total_debit - total_credit) > DOUBLE_ENTRY_TOLERANCE:
         raise ValueError(
-            f"Mất cân bằng kép: DR {_format_decimal(total_debit)} ≠ CR {_format_decimal(total_credit)}"
+            f"Double-entry imbalance: Debit {_format_decimal(total_debit)} ≠ Credit {_format_decimal(total_credit)}"
         )
 
 
@@ -838,9 +998,141 @@ def _sum_frame_totals(frame: pl.DataFrame) -> tuple[Decimal, Decimal]:
     return _as_decimal(totals[0]), _as_decimal(totals[1])
 
 
+def _posted_account_balances(
+    conn: duckdb.DuckDBPyConnection,
+    *,
+    as_of: date,
+    currency: str,
+    from_date: date | None = None,
+) -> list[dict[str, Decimal | str]]:
+    date_filter = "AND je.entry_date <= ?"
+    params: list = [currency, as_of]
+    if from_date is not None:
+        date_filter = "AND je.entry_date BETWEEN ? AND ?"
+        params = [currency, from_date, as_of]
+    rows = conn.execute(
+        f"""
+        SELECT a.code, a.name, a.account_type,
+               COALESCE(SUM(CASE WHEN je.id IS NOT NULL THEN jl.debit * jl.exchange_rate ELSE 0 END), 0) AS debit,
+               COALESCE(SUM(CASE WHEN je.id IS NOT NULL THEN jl.credit * jl.exchange_rate ELSE 0 END), 0) AS credit
+        FROM accounts a
+        LEFT JOIN journal_lines jl ON a.id = jl.account_id AND jl.currency = ?
+        LEFT JOIN journal_entries je ON jl.entry_id = je.id
+            AND je.status = 'POSTED'
+            {date_filter}
+        WHERE a.is_active = TRUE
+        GROUP BY a.code, a.name, a.account_type
+        ORDER BY a.code
+        """,
+        params,
+    ).fetchall()
+    return [
+        {
+            "code": row[0],
+            "name": row[1],
+            "account_type": row[2],
+            "debit": _as_decimal(row[3]),
+            "credit": _as_decimal(row[4]),
+        }
+        for row in rows
+    ]
+
+
+def _statement_line(row: dict[str, Decimal | str], amount: Decimal) -> FinancialStatementLine:
+    return FinancialStatementLine(
+        code=str(row["code"]),
+        label=str(row["name"]),
+        account_type=str(row["account_type"]),
+        amount=_as_decimal(amount),
+    )
+
+
+def _account_balance(
+    conn: duckdb.DuckDBPyConnection,
+    *,
+    code: str,
+    as_of: date,
+    currency: str,
+    normal: str,
+) -> Decimal:
+    row = conn.execute(
+        """
+        SELECT COALESCE(SUM(jl.debit * jl.exchange_rate), 0),
+               COALESCE(SUM(jl.credit * jl.exchange_rate), 0)
+        FROM accounts a
+        JOIN journal_lines jl ON a.id = jl.account_id
+        JOIN journal_entries je ON jl.entry_id = je.id
+        WHERE a.code = ?
+          AND jl.currency = ?
+          AND je.status = 'POSTED'
+          AND je.entry_date <= ?
+        """,
+        [code, currency, as_of],
+    ).fetchone()
+    debit = _as_decimal(row[0]) if row else Decimal("0")
+    credit = _as_decimal(row[1]) if row else Decimal("0")
+    return debit - credit if normal == "DEBIT" else credit - debit
+
+
+def _open_invoice_total(conn: duckdb.DuckDBPyConnection, *, as_of: date, currency: str) -> Decimal:
+    row = conn.execute(
+        """
+        SELECT COALESCE(SUM(amount), 0)
+        FROM invoices
+        WHERE currency = ?
+          AND status IN ('DRAFT', 'SENT', 'PARTIAL', 'OVERDUE')
+          AND CAST(created_at AS DATE) <= ?
+        """,
+        [currency, as_of],
+    ).fetchone()
+    return _as_decimal(row[0] if row else 0)
+
+
+def _open_bill_total(conn: duckdb.DuckDBPyConnection, *, as_of: date, currency: str) -> Decimal:
+    row = conn.execute(
+        """
+        SELECT COALESCE(SUM(amount), 0)
+        FROM bills
+        WHERE currency = ?
+          AND status IN ('PENDING', 'APPROVED')
+          AND CAST(created_at AS DATE) <= ?
+        """,
+        [currency, as_of],
+    ).fetchone()
+    return _as_decimal(row[0] if row else 0)
+
+
+def _subledger_report(
+    report_type: str,
+    as_of: date,
+    currency: str,
+    subledger: Decimal,
+    gl_balance: Decimal,
+) -> SubledgerReconciliation:
+    difference = subledger - gl_balance
+    row = SubledgerReconciliationRow(
+        reference=f"{report_type}_SUBLEDGER_TO_GL",
+        subledger_amount=subledger,
+        gl_amount=gl_balance,
+        difference=difference,
+        status="MATCHED" if abs(difference) < DOUBLE_ENTRY_TOLERANCE else "DIFFERENCE",
+    )
+    return SubledgerReconciliation(
+        report_type=report_type,
+        as_of=as_of,
+        currency=currency,
+        rows=[row],
+        total_subledger=subledger,
+        total_gl=gl_balance,
+        difference=difference,
+        is_reconciled=abs(difference) < DOUBLE_ENTRY_TOLERANCE,
+    )
+
+
 def _format_decimal(value: Decimal) -> str:
     q = _as_decimal(value).quantize(Decimal("0.01"))
-    return f"{q:,}"
+    text = f"{q:,}"
+    return text[:-3] if text.endswith(".00") else text
 
 
 def _as_decimal(value) -> Decimal:

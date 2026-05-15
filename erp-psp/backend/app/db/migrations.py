@@ -6,6 +6,59 @@ import duckdb
 def create_all_tables(conn: duckdb.DuckDBPyConnection) -> None:
     # DuckDB: no FK enforcement. All relationship columns are enforced by application services.
     statements = [
+        # FI ORGANIZATION
+        """
+        CREATE TABLE IF NOT EXISTS company_codes (
+            code VARCHAR(20) PRIMARY KEY,
+            name VARCHAR NOT NULL,
+            country VARCHAR NOT NULL DEFAULT 'VN',
+            currency VARCHAR NOT NULL DEFAULT 'VND',
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS business_areas (
+            code VARCHAR(20) PRIMARY KEY,
+            name VARCHAR NOT NULL,
+            company_code VARCHAR(20) NOT NULL,
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS credit_control_areas (
+            code VARCHAR(20) PRIMARY KEY,
+            name VARCHAR NOT NULL,
+            currency VARCHAR NOT NULL DEFAULT 'VND',
+            credit_limit DECIMAL(38, 6) NOT NULL DEFAULT 0,
+            exposure DECIMAL(38, 6) NOT NULL DEFAULT 0,
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS customer_master (
+            customer_id VARCHAR(40) PRIMARY KEY,
+            name VARCHAR NOT NULL,
+            company_code VARCHAR(20) NOT NULL DEFAULT 'PSP_VN',
+            credit_control_area VARCHAR(20),
+            credit_limit DECIMAL(38, 6) NOT NULL DEFAULT 0,
+            payment_terms_days INTEGER NOT NULL DEFAULT 30,
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS vendor_master (
+            vendor_id VARCHAR(40) PRIMARY KEY,
+            name VARCHAR NOT NULL,
+            company_code VARCHAR(20) NOT NULL DEFAULT 'PSP_VN',
+            payment_terms_days INTEGER NOT NULL DEFAULT 30,
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
         # ── ACCOUNTS ─────────────────────────────────────────────────────────
         """
         CREATE TABLE IF NOT EXISTS accounts (
@@ -37,6 +90,10 @@ def create_all_tables(conn: duckdb.DuckDBPyConnection) -> None:
         )
         """,
         "COMMENT ON TABLE fiscal_periods IS 'Accounting period control. LOCKED periods reject new journal entries. Reopening requires Chief Accountant approval and is recorded in audit_trail.'",
+        "DROP VIEW IF EXISTS journal_entry_balance_check",
+        "DROP INDEX IF EXISTS idx_journal_entries_status",
+        "DROP INDEX IF EXISTS idx_journal_entries_entry_date",
+        "DROP INDEX IF EXISTS idx_journal_entries_company_code",
 
         # ── JOURNAL ENTRIES (with DRAFT, maker-checker, reversing) ───────────
         """
@@ -61,6 +118,8 @@ def create_all_tables(conn: duckdb.DuckDBPyConnection) -> None:
         )
         """,
         "COMMENT ON TABLE journal_entries IS 'Append-only ledger. POSTED entries are immutable — only REVERSING entries can offset them. original_entry_id links reversals to originals. approved_by != created_by enforces maker-checker.'",
+        "ALTER TABLE journal_entries ADD COLUMN IF NOT EXISTS company_code VARCHAR(20) DEFAULT 'PSP_VN'",
+        "ALTER TABLE journal_entries ADD COLUMN IF NOT EXISTS business_area VARCHAR(20) DEFAULT 'PAYMENTS'",
 
         # ── JOURNAL LINES ─────────────────────────────────────────────────────
         """
@@ -460,6 +519,24 @@ def create_all_tables(conn: duckdb.DuckDBPyConnection) -> None:
         )
         """,
         "COMMENT ON TABLE attachments IS 'Document evidence attachments for journal entries, reconciliation results, STR reports, and investigations.'",
+        "DROP INDEX IF EXISTS idx_invoices_due_date",
+        "DROP INDEX IF EXISTS idx_invoices_status",
+        "DROP INDEX IF EXISTS idx_invoices_customer_id",
+        "DROP INDEX IF EXISTS idx_bills_due_date",
+        "DROP INDEX IF EXISTS idx_bills_status",
+        "DROP INDEX IF EXISTS idx_bills_vendor_account_id",
+        "DROP INDEX IF EXISTS idx_transactions_txn_date",
+        "DROP INDEX IF EXISTS idx_transactions_status",
+        "DROP INDEX IF EXISTS idx_transactions_risk_status",
+        "DROP INDEX IF EXISTS idx_transactions_classification",
+        "ALTER TABLE invoices ADD COLUMN IF NOT EXISTS company_code VARCHAR(20) DEFAULT 'PSP_VN'",
+        "ALTER TABLE invoices ADD COLUMN IF NOT EXISTS business_area VARCHAR(20) DEFAULT 'PAYMENTS'",
+        "ALTER TABLE invoices ADD COLUMN IF NOT EXISTS customer_id VARCHAR(40)",
+        "ALTER TABLE bills ADD COLUMN IF NOT EXISTS company_code VARCHAR(20) DEFAULT 'PSP_VN'",
+        "ALTER TABLE bills ADD COLUMN IF NOT EXISTS business_area VARCHAR(20) DEFAULT 'PAYMENTS'",
+        "ALTER TABLE bills ADD COLUMN IF NOT EXISTS vendor_account_id VARCHAR(40)",
+        "ALTER TABLE transactions ADD COLUMN IF NOT EXISTS company_code VARCHAR(20) DEFAULT 'PSP_VN'",
+        "ALTER TABLE transactions ADD COLUMN IF NOT EXISTS business_area VARCHAR(20) DEFAULT 'PAYMENTS'",
 
         # ── INDEXES ───────────────────────────────────────────────────────────
         "CREATE INDEX IF NOT EXISTS idx_transactions_txn_date ON transactions (txn_date)",
@@ -478,6 +555,9 @@ def create_all_tables(conn: duckdb.DuckDBPyConnection) -> None:
         "CREATE INDEX IF NOT EXISTS idx_audit_trail_entity ON audit_trail (entity_type, entity_id)",
         "CREATE INDEX IF NOT EXISTS idx_blacklist_value ON blacklist_entries (value)",
         "CREATE INDEX IF NOT EXISTS idx_fiscal_periods_dates ON fiscal_periods (start_date, end_date)",
+        "CREATE INDEX IF NOT EXISTS idx_journal_entries_company_code ON journal_entries (company_code)",
+        "CREATE INDEX IF NOT EXISTS idx_invoices_customer_id ON invoices (customer_id)",
+        "CREATE INDEX IF NOT EXISTS idx_bills_vendor_account_id ON bills (vendor_account_id)",
     ]
 
     for stmt in statements:
