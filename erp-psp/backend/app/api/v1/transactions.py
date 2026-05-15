@@ -1,16 +1,22 @@
 from __future__ import annotations
 
+import csv
+import io
+import json
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Any
 
 import duckdb
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from pydantic import BaseModel, Field
 
-from app.core.dependencies import get_db
+from app.core.config import get_settings
+from app.core.dependencies import get_db, get_event_publisher
+from app.core.event_publisher import EventPublisher
 from app.core.rbac import Role, get_current_user, require_role
 from app.services import audit_service
+from app.services.risk_service import score_transaction
 
 
 router = APIRouter(
@@ -63,6 +69,18 @@ class TransactionUpdate(BaseModel):
     workflow_status: str | None = None
     compliance_status: str | None = None
     risk_score: float | None = None
+
+
+class TransactionImportResult(BaseModel):
+    file_name: str
+    imported: int
+    skipped: int
+    low_auto_approved: int
+    medium_finance_review: int
+    high_cfo_review: int
+    critical_cfo_review: int
+    errors: list[str] = Field(default_factory=list)
+    sample_refs: list[str] = Field(default_factory=list)
 
 
 def _normalize_payload(payload: dict[str, Any]) -> dict[str, Any]:
@@ -147,6 +165,74 @@ def _insert_transaction_row(conn: duckdb.DuckDBPyConnection, row: dict[str, Any]
             row["created_at"],
         ],
     )
+
+
+def _parse_datetime(value: str | None) -> datetime:
+    if not value:
+        return datetime.utcnow()
+    normalized = value.strip().replace("Z", "+00:00")
+    try:
+        return datetime.fromisoformat(normalized)
+    except ValueError:
+        for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
+            try:
+                return datetime.strptime(normalized, fmt)
+            except ValueError:
+                continue
+    raise ValueError(f"Invalid txn_date: {value}")
+
+
+def _parse_date(value: str | None) -> date | None:
+    if not value:
+        return None
+    return _parse_datetime(value).date()
+
+
+def _risk_level_from_score(score: float | None) -> str:
+    score = score or 0.0
+    if score >= 0.85:
+        return "CRITICAL"
+    if score >= 0.60:
+        return "HIGH"
+    if score >= 0.35:
+        return "MEDIUM"
+    return "LOW"
+
+
+def _workflow_for_risk_level(level: str) -> tuple[str, str, str, str]:
+    if level == "LOW":
+        return "COMPLETED", "SCORED", "RESOLVED", "NOT_APPLICABLE"
+    if level == "MEDIUM":
+        return "ON_HOLD", "UNDER_REVIEW", "IN_WORKLIST", "NOT_APPLICABLE"
+    return "ON_HOLD", "UNDER_REVIEW", "CFO_REVIEW", "FLAGGED"
+
+
+def _row_payload(row: dict[str, str]) -> str:
+    payload_keys = [
+        "expected_risk_level",
+        "source",
+        "from_entity",
+        "to_entity",
+        "payment_format",
+        "fan_out_ratio",
+        "bank_pair_freq",
+        "is_cross_border",
+        "scenario",
+    ]
+    payload: dict[str, Any] = {}
+    for key in payload_keys:
+        value = row.get(key)
+        if value not in (None, ""):
+            if key in {"fan_out_ratio", "bank_pair_freq"}:
+                try:
+                    payload[key] = float(value)
+                except ValueError:
+                    payload[key] = value
+            elif key == "is_cross_border":
+                payload[key] = str(value).strip().lower() in {"1", "true", "yes", "y"}
+            else:
+                payload[key] = value
+    return json.dumps(payload, ensure_ascii=False)
 
 
 @router.get("")
@@ -289,6 +375,123 @@ async def create_transaction(
         new_value=data["txn_ref"],
     )
     return _get_transaction(conn, str(transaction_id))
+
+
+@router.post(
+    "/import-csv",
+    response_model=TransactionImportResult,
+    status_code=status.HTTP_201_CREATED,
+)
+async def import_transactions_csv(
+    file: Annotated[UploadFile, File(...)],
+    conn: Annotated[duckdb.DuckDBPyConnection, Depends(get_db)],
+    publisher: Annotated[EventPublisher, Depends(get_event_publisher)],
+    current_user: Annotated[dict, Depends(get_current_user)],
+) -> TransactionImportResult:
+    if not file.filename.lower().endswith(".csv"):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Only CSV files are supported")
+
+    raw = await file.read()
+    text = raw.decode("utf-8-sig")
+    reader = csv.DictReader(io.StringIO(text))
+    required = {"txn_ref", "txn_date", "amount", "currency", "channel", "direction"}
+    if not reader.fieldnames or not required.issubset({name.strip() for name in reader.fieldnames}):
+        missing = ", ".join(sorted(required - set(reader.fieldnames or [])))
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"Missing required columns: {missing}")
+
+    settings = get_settings()
+    result = TransactionImportResult(file_name=file.filename, imported=0, skipped=0, low_auto_approved=0, medium_finance_review=0, high_cfo_review=0, critical_cfo_review=0)
+
+    for row_number, row in enumerate(reader, start=2):
+        try:
+            normalized = {str(k).strip(): (v.strip() if isinstance(v, str) else v) for k, v in row.items() if k}
+            txn_ref = normalized["txn_ref"]
+            duplicate = conn.execute("SELECT 1 FROM transactions WHERE txn_ref = ?", [txn_ref]).fetchone()
+            if duplicate:
+                result.skipped += 1
+                result.errors.append(f"Row {row_number}: duplicate txn_ref {txn_ref}")
+                continue
+
+            transaction_id = conn.execute("SELECT uuid()").fetchone()[0]
+            txn_date = _parse_datetime(normalized.get("txn_date"))
+            amount = Decimal(str(normalized["amount"]))
+            currency = normalized["currency"].upper()
+            channel = normalized["channel"].upper()
+            direction = normalized["direction"].upper()
+
+            _insert_transaction_row(
+                conn,
+                {
+                    "id": transaction_id,
+                    "txn_ref": txn_ref,
+                    "txn_date": txn_date,
+                    "value_date": _parse_date(normalized.get("value_date")),
+                    "amount": amount,
+                    "currency": currency,
+                    "channel": channel,
+                    "direction": direction,
+                    "txn_type": (normalized.get("txn_type") or "NORMAL").upper(),
+                    "counterparty_bank": normalized.get("counterparty_bank") or None,
+                    "counterparty_account": normalized.get("counterparty_account") or None,
+                    "merchant_code": normalized.get("merchant_code") or None,
+                    "transaction_status": "PRE_SCREENING",
+                    "ledger_status": "NONE",
+                    "risk_status": "ML_SCORING",
+                    "workflow_status": "NONE",
+                    "compliance_status": "NOT_APPLICABLE",
+                    "classification": normalized.get("classification") or None,
+                    "pre_screen_result": None,
+                    "risk_score": None,
+                    "risk_reason_codes": None,
+                    "sla_deadline": None,
+                    "assigned_to": None,
+                    "raw_payload": _row_payload(normalized),
+                    "created_at": conn.execute("SELECT CURRENT_TIMESTAMP").fetchone()[0],
+                },
+            )
+
+            scored = await score_transaction(conn, transaction_id, publisher, settings)
+            level = _risk_level_from_score(scored.score)
+            new_txn_status, new_risk_status, new_workflow, new_compliance = _workflow_for_risk_level(level)
+            conn.execute(
+                """
+                UPDATE transactions
+                SET transaction_status = ?,
+                    risk_status = ?,
+                    workflow_status = ?,
+                    compliance_status = ?
+                WHERE id = ?
+                """,
+                [new_txn_status, new_risk_status, new_workflow, new_compliance, str(transaction_id)],
+            )
+
+            audit_service.log(
+                conn,
+                entity_type="transaction",
+                entity_id=str(transaction_id),
+                action="CREATE",
+                performed_by=current_user["sub"],
+                field_name="import_csv",
+                new_value=f"{txn_ref}:{level}:{new_workflow}",
+                reason=f"Imported from {file.filename}",
+            )
+
+            result.imported += 1
+            if len(result.sample_refs) < 10:
+                result.sample_refs.append(txn_ref)
+            if level == "LOW":
+                result.low_auto_approved += 1
+            elif level == "MEDIUM":
+                result.medium_finance_review += 1
+            elif level == "HIGH":
+                result.high_cfo_review += 1
+            else:
+                result.critical_cfo_review += 1
+        except Exception as exc:
+            result.skipped += 1
+            result.errors.append(f"Row {row_number}: {exc}")
+
+    return result
 
 
 @router.patch("/{transaction_id}")

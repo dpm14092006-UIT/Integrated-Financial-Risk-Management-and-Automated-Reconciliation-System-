@@ -331,9 +331,9 @@ def _score_to_risk_status(score: float, risk_level: str) -> str:
     """Chuyển đổi sang risk_status cho transaction."""
     level = risk_level.upper() if risk_level else _score_to_risk_level(score)
     mapping = {
-        "CRITICAL": "CRITICAL",
-        "HIGH":     "HIGH_RISK",
-        "MEDIUM":   "MEDIUM_RISK",
+        "CRITICAL": "UNDER_REVIEW",
+        "HIGH":     "UNDER_REVIEW",
+        "MEDIUM":   "UNDER_REVIEW",
         "LOW":      "SCORED",
     }
     return mapping.get(level, "SCORED")

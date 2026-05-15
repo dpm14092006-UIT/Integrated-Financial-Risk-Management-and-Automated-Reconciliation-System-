@@ -65,6 +65,7 @@ const SECTIONS: NavSection[] = [
     label: "Nhập · Đầu vào",
     items: [
       { href: "/finance/reconciliation/import", label: "Import sao kê", icon: Upload },
+      { href: "/finance/transactions/import", label: "Import giao d?ch", icon: Upload },
     ],
   },
   {
