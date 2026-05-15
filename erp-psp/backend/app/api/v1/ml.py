@@ -342,13 +342,19 @@ async def report_feature_explorer() -> dict[str, Any]:
     settings = get_settings()
     try:
         full = await _fetch_engine_json(settings, "reports/explainability")
+        fi = full.get("feature_importance", {}) if isinstance(full.get("feature_importance"), dict) else {}
+        shap = full.get("shap", {}) if isinstance(full.get("shap"), dict) else {}
+        builtin = fi.get("builtin", {}) if isinstance(fi.get("builtin"), dict) else {}
+        permutation = fi.get("permutation_importance", [])
+        shap_global = shap.get("global_shap_importance", [])
         return {
-            "builtin_importance": full.get("builtin_importance", {}),
-            "permutation_importance": full.get("permutation_importance", []),
-            "shap_importance": full.get("shap_importance", []),
-            "ensemble_importance": full.get("ensemble_importance", []),
-            "feature_count": full.get("feature_count"),
+            "builtin_importance": builtin,
+            "permutation_importance": permutation,
+            "ensemble_importance": builtin.get("ensemble_builtin_avg", []),
+            "shap_importance": shap_global,
+            "feature_count": len(permutation) or None,
             "model_version": full.get("model_version"),
+            "generated_at": full.get("generated_at"),
         }
     except httpx.HTTPStatusError as exc:
         raise HTTPException(status_code=exc.response.status_code, detail=str(exc)) from exc

@@ -29,6 +29,7 @@ COPY src ./src
 COPY bentofile.yaml .
 COPY config.yaml .
 COPY models ./models
+COPY reports ./reports
 
 EXPOSE 3000
 

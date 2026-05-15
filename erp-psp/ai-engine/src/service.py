@@ -18,8 +18,11 @@ _REPORT_FILES: dict[str, str] = {
     "robustness": "robustness_report.json",
     "explainability": "explainability_report.json",
     "monitoring": "monitoring_report.json",
-    "audit-trail": "audit_trail_sample.json",
     "regulator": "regulator_package.json",
+}
+
+_REPORT_LISTS: dict[str, str] = {
+    "audit-trail": "audit_trail_sample.json",
 }
 
 _REGULATOR_DOCS: dict[str, str] = {
@@ -175,7 +178,7 @@ def _read_report_json(filename: str) -> dict[str, Any]:
 @app.get("/reports")
 async def list_reports() -> dict[str, Any]:
     available = {}
-    for name, filename in _REPORT_FILES.items():
+    for name, filename in {**_REPORT_FILES, **_REPORT_LISTS}.items():
         path = _REPORTS_DIR / filename
         available[name] = {"filename": filename, "exists": path.exists(), "size_bytes": path.stat().st_size if path.exists() else 0}
     regulator_docs = {}
@@ -214,13 +217,22 @@ async def get_regulator_doc(doc_name: str) -> dict[str, Any]:
 
 
 @app.get("/reports/{report_name}")
-async def get_report(report_name: str) -> dict[str, Any]:
-    if report_name not in _REPORT_FILES:
-        raise HTTPException(
-            status_code=404,
-            detail=f"Unknown report '{report_name}'. Available: {list(_REPORT_FILES)}",
-        )
-    return _read_report_json(_REPORT_FILES[report_name])
+async def get_report(report_name: str) -> Any:
+    if report_name in _REPORT_FILES:
+        return _read_report_json(_REPORT_FILES[report_name])
+    if report_name in _REPORT_LISTS:
+        path = _REPORTS_DIR / _REPORT_LISTS[report_name]
+        if not path.exists():
+            raise HTTPException(status_code=404, detail=f"Report not found: {report_name}")
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise HTTPException(status_code=422, detail=f"Invalid JSON: {report_name}") from exc
+        return {"entries": data, "count": len(data)} if isinstance(data, list) else data
+    raise HTTPException(
+        status_code=404,
+        detail=f"Unknown report '{report_name}'. Available: {list(_REPORT_FILES) + list(_REPORT_LISTS)}",
+    )
 
 
 def _read_runtime_json(filename: str) -> dict[str, Any] | None:
