@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -19,6 +19,7 @@ import { cn } from "../../../lib/cn";
 // ─── Types ────────────────────────────────────────────────────────────────────
 
 type RiskLevel = "CRITICAL" | "HIGH" | "MEDIUM" | "LOW";
+type MonitorScope = "IMPORTED" | "ALL";
 
 interface Txn {
   id: string;
@@ -389,6 +390,7 @@ export default function TransactionMonitorPage() {
   const [loading, setLoading] = useState(false);
   const [lastUpdate, setLastUpdate] = useState<Date | null>(null);
   const [filterLevel, setFilterLevel] = useState<"ALL" | "CRITICAL" | "HIGH" | "MEDIUM">("ALL");
+  const [scope, setScope] = useState<MonitorScope>("IMPORTED");
   const [selectedTxn, setSelectedTxn] = useState<Txn | null>(null);
   const [processing, setProcessing] = useState(false);
   const [toast, setToast] = useState<{ msg: string; ok: boolean } | null>(null);
@@ -398,7 +400,12 @@ export default function TransactionMonitorPage() {
   const load = async () => {
     setLoading(true);
     try {
-      const params = new URLSearchParams({ limit: "5000", offset: "0" });
+      const params = new URLSearchParams({
+        limit: "5000",
+        offset: "0",
+        sort: scope === "IMPORTED" ? "recent" : "risk",
+      });
+      if (scope === "IMPORTED") params.set("classification", "TEST_IMPORT");
       const resp = await fetch(`/api/v1/transactions?${params}`, { cache: "no-store" });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const json = (await resp.json()) as TxnsResp;
@@ -419,7 +426,7 @@ export default function TransactionMonitorPage() {
     }, 10_000);
     return () => { if (intervalRef.current) clearInterval(intervalRef.current); };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [scope]);
 
   useEffect(() => {
     if (!selectedTxn) return;
@@ -540,11 +547,33 @@ export default function TransactionMonitorPage() {
           <div>
             <div className="font-display text-[16px] font-medium text-cfo-text0">Transaction Monitor</div>
             <div className="text-[11px] text-cfo-text2 mt-0.5">
-              Giám sát giao dịch realtime — phát hiện bất thường · Nhấn vào giao dịch để xem giải thích SHAP
+              {scope === "IMPORTED"
+                ? "Theo dõi giao dịch vừa import để kiểm tra phân loại AI · Nhấn vào giao dịch để xem SHAP"
+                : "Giám sát giao dịch realtime · Phát hiện bất thường · Nhấn vào giao dịch để xem SHAP"}
             </div>
           </div>
         </div>
         <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1 border border-cfo-border rounded-md p-0.5">
+            {(["IMPORTED", "ALL"] as const).map((value) => (
+              <button
+                key={value}
+                onClick={() => {
+                  setScope(value);
+                  setSelectedTxn(null);
+                  setFilterLevel("ALL");
+                }}
+                className={cn(
+                  "px-2 py-1 text-[10px] rounded-sm transition-colors",
+                  scope === value
+                    ? "bg-cfo-teal/20 text-cfo-teal"
+                    : "text-cfo-text2 hover:text-cfo-text0"
+                )}
+              >
+                {value === "IMPORTED" ? "Imported test" : "Toàn hệ thống"}
+              </button>
+            ))}
+          </div>
           {lastUpdate && (
             <span className="text-[10px] text-cfo-text2">
               Cập nhật: {lastUpdate.toLocaleTimeString("vi-VN")}
@@ -882,9 +911,9 @@ export default function TransactionMonitorPage() {
                 </span>
               </div>
               <div>
-                Tổng: <span className="text-cfo-text1">{fmt(data?.total ?? 0)}</span> giao dịch trong DB
+                {scope === "IMPORTED" ? "Imported test" : "Toàn hệ thống"}: <span className="text-cfo-text1">{fmt(data?.total ?? 0)}</span> giao dịch
                 {" · "}
-                Hiển thị top-100 theo điểm rủi ro
+                {scope === "IMPORTED" ? "Hiển thị 100 dòng import mới nhất theo phân loại AI" : "Hiển thị top-100 theo điểm rủi ro"}
               </div>
             </div>
           </Panel>
@@ -914,3 +943,4 @@ export default function TransactionMonitorPage() {
     </div>
   );
 }
+

@@ -277,6 +277,8 @@ async def list_transactions(
     direction: str | None = Query(None),
     workflow_status: str | None = Query(None),
     risk_level: str | None = Query(None),
+    classification: str | None = Query(None),
+    sort: str = Query("risk"),
 ) -> dict[str, Any]:
     clauses: list[str] = []
     params: list[Any] = []
@@ -309,6 +311,10 @@ async def list_transactions(
         clauses.append("workflow_status = ?")
         params.append(workflow_status.upper())
 
+    if classification:
+        clauses.append("classification = ?")
+        params.append(classification.upper())
+
     if risk_level:
         level = risk_level.upper()
         if level == "CRITICAL":
@@ -321,6 +327,12 @@ async def list_transactions(
             clauses.append("(risk_score < 0.35 OR risk_score IS NULL)")
 
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+
+    order_by = "risk_score DESC NULLS LAST, txn_date DESC"
+    if sort == "recent":
+        order_by = "created_at DESC, txn_date DESC"
+    elif sort == "txn_date":
+        order_by = "txn_date DESC, created_at DESC"
 
     total = conn.execute(f"SELECT COUNT(*) FROM transactions {where}", params).fetchone()[0]
     rows = _rows_to_dicts(
@@ -351,7 +363,7 @@ async def list_transactions(
               created_at
             FROM transactions
             {where}
-            ORDER BY risk_score DESC NULLS LAST, txn_date DESC
+            ORDER BY {order_by}
             LIMIT ? OFFSET ?
             """,
             [*params, limit, offset],
