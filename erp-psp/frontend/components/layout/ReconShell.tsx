@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
@@ -41,6 +41,7 @@ const NAV = [
     grp: "Nhập · Đầu vào",
     items: [
       { k: "import", ic: "⇪", label: "Import sao kê", href: "/finance/reconciliation/import" },
+      { k: "txn-import", ic: "⇪", label: "Import giao dịch", href: "/finance/transactions/import" },
       { k: "sources", ic: "⛁", label: "Nguồn dữ liệu", href: "/finance/reconciliation/import?sources=1" },
       { k: "rules", ic: "⚙", label: "Bộ luật khớp", href: "/finance/reconciliation/rules", bdg: "12", bd: "ok" },
     ],
@@ -66,6 +67,7 @@ const NAV = [
 function getActiveKey(pathname: string, tab: string | null): string {
   if (pathname === "/finance/reconciliation/dashboard") return "dashboard";
   if (pathname === "/finance/reconciliation/import") return tab === "sources" || tab === "1" ? "sources" : "import";
+  if (pathname === "/finance/transactions/import") return "txn-import";
   if (pathname === "/finance/reconciliation/manual-match") return "manual";
   if (pathname === "/finance/reconciliation/rules") return "rules";
   if (pathname === "/finance/reconciliation/runs") return "runs";
@@ -108,6 +110,7 @@ function getCrumb(pathname: string, tab: string | null): string[] {
     if (tab === "sources" || tab === "1") return ["Nhập liệu", "Nguồn dữ liệu"];
     return ["Nhập liệu", "Import sao kê"];
   }
+  if (pathname === "/finance/transactions/import") return ["Nhập liệu", "Import giao dịch"];
   if (pathname === "/finance/reconciliation/manual-match") return ["Đối soát", "Khớp thủ công"];
   if (pathname === "/finance/reconciliation/rules") return ["Nhập liệu", "Bộ luật khớp"];
   if (pathname === "/finance/reconciliation/runs") return ["Lịch sử", "Phiên chạy"];
@@ -308,3 +311,4 @@ export function ReconShell({
     </div>
   );
 }
+
