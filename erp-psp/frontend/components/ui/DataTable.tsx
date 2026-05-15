@@ -29,6 +29,7 @@ interface DataTableProps<T> {
   pageSizeOptions?: number[];
   theme?: "light" | "dark";
   searchPlaceholder?: string;
+  tableMaxHeight?: string;
 }
 
 export default function DataTable<T>({
@@ -43,6 +44,7 @@ export default function DataTable<T>({
   pageSizeOptions = [20, 50, 100],
   theme = "light",
   searchPlaceholder = "Tìm kiếm...",
+  tableMaxHeight,
 }: DataTableProps<T>) {
   const [sorting, setSorting] = useState<SortingState>([]);
   const [globalFilter, setGlobalFilter] = useState("");
@@ -128,13 +130,13 @@ export default function DataTable<T>({
         </div>
       )}
 
-      <div className="overflow-x-auto">
+      <div className="overflow-auto" style={tableMaxHeight ? { maxHeight: tableMaxHeight } : undefined}>
         <table className="w-full min-w-max border-collapse text-[11px]">
           <thead>
             {table.getHeaderGroups().map((headerGroup) => (
               <tr key={headerGroup.id}>
                 {headerGroup.headers.map((header) => (
-                  <th key={header.id} className={cn("tbl-head", headBg)}>
+                  <th key={header.id} className={cn("tbl-head sticky top-0 z-10", headBg)}>
                     <button
                       type="button"
                       className="inline-flex items-center gap-1 disabled:cursor-default"

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Pencil, Plus, Trash2 } from "lucide-react";
@@ -97,13 +97,25 @@ export default function TransactionsPage() {
   const [form, setForm] = useState<TxnForm>(DEFAULT_FORM);
   const limit = 5000;
 
-  const { data, isLoading, isError } = useQuery({
+  const { data, isLoading, isError, dataUpdatedAt } = useQuery({
     queryKey: ["transactions", { search, limit }],
     queryFn: () => transactionsService.list({ search: search || undefined, limit }),
     retry: 1,
+    refetchInterval: 3000,
+    refetchIntervalInBackground: true,
   });
 
-  const refresh = () => queryClient.invalidateQueries({ queryKey: ["transactions"] });
+  const refresh = useCallback(() => {
+    queryClient.invalidateQueries({ queryKey: ["transactions"] });
+  }, [queryClient]);
+
+  useEffect(() => {
+    const onImportSignal = (event: StorageEvent) => {
+      if (event.key === "sentinel:transactions:last-import") refresh();
+    };
+    window.addEventListener("storage", onImportSignal);
+    return () => window.removeEventListener("storage", onImportSignal);
+  }, [refresh]);
 
   const createMutation = useMutation({
     mutationFn: (payload: TransactionPayload) => transactionsService.create(payload),
@@ -129,6 +141,7 @@ export default function TransactionsPage() {
 
   const rows = data?.items ?? [];
   const total = data?.total ?? 0;
+  const updatedAt = dataUpdatedAt ? new Date(dataUpdatedAt).toLocaleTimeString("vi-VN") : "--:--";
   const isSaving = createMutation.isPending || updateMutation.isPending;
 
   const openCreate = () => {
@@ -191,7 +204,9 @@ export default function TransactionsPage() {
       <div className="ph">
         <div>
           <div className="ph-title">Giao dịch · Transactions</div>
-          <div className="ph-sub">{total.toLocaleString("vi-VN")} giao dịch trong database</div>
+          <div className="ph-sub">
+            {total.toLocaleString("vi-VN")} giao dịch trong database · tự cập nhật mỗi 3s · cập nhật {updatedAt}
+          </div>
         </div>
         <div className="ph-act">
           <input
@@ -213,7 +228,15 @@ export default function TransactionsPage() {
             <div className="pn-t">Bảng transactions</div>
             <div className="pn-sub">{isLoading ? "Đang tải..." : isError ? "Không tải được dữ liệu" : "Quyền kế toán: thêm, sửa, xóa"}</div>
           </div>
-          <DataTable columns={columns} data={rows} isLoading={isLoading} enableColumnVisibility enableSearch={false} enablePagination={false} />
+          <DataTable
+            columns={columns}
+            data={rows}
+            isLoading={isLoading}
+            enableColumnVisibility
+            enableSearch={false}
+            enablePagination={false}
+            tableMaxHeight="calc(100vh - 305px)"
+          />
         </div>
       </div>
 

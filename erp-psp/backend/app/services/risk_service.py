@@ -66,6 +66,10 @@ def _replace_transaction_values(conn: duckdb.DuckDBPyConnection, txn_id: UUID, u
     values = dict(zip(columns, row))
     values.update(updates)
 
+    for k, v in values.items():
+        if isinstance(v, datetime) and v.tzinfo is not None and type(v.tzinfo) is not timezone:
+            values[k] = v.astimezone(timezone.utc)
+
     placeholders = ", ".join("?" for _ in columns)
     conn.execute("DELETE FROM transactions WHERE id = ?", [str(txn_id)])
     conn.execute(

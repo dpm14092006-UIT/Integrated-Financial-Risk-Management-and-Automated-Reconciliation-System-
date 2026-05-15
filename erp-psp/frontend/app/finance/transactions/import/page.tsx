@@ -42,6 +42,10 @@ export default function TransactionImportPage() {
       const payload = await resp.json().catch(() => ({}));
       if (!resp.ok) throw new Error(payload.detail ?? `HTTP ${resp.status}`);
       setResult(payload as ImportResult);
+      window.localStorage.setItem(
+        "sentinel:transactions:last-import",
+        JSON.stringify({ imported: payload.imported ?? 0, at: Date.now() })
+      );
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -188,7 +192,7 @@ function downloadGeneratedCsv() {
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
-  link.download = `transaction_import_500_${Date.now()}.csv`;
+  link.download = `transaction_import_random_500_${Date.now()}_${randomToken(4)}.csv`;
   document.body.appendChild(link);
   link.click();
   link.remove();
@@ -219,42 +223,44 @@ function generateTransactionCsv() {
     "scenario",
     "classification",
   ];
-  const banks = ["VCB", "CTB", "MOMO", "ZALOPAY", "BINANCE"];
-  const levels = [
-    ...Array(250).fill("LOW"),
-    ...Array(125).fill("MEDIUM"),
-    ...Array(85).fill("HIGH"),
-    ...Array(40).fill("CRITICAL"),
-  ];
+  const banks = ["VCB", "CTB", "TCB", "ACB", "MOMO", "ZALOPAY", "BINANCE"];
+  const merchants = Array.from({ length: 36 }, (_, index) => `MRC${String(index + 1).padStart(3, "0")}`);
+  const lowCount = randomInt(210, 290);
+  const mediumCount = randomInt(80, 150);
+  const highCount = randomInt(45, 95);
+  const criticalCount = Math.max(10, 500 - lowCount - mediumCount - highCount);
+  const levels = shuffle([
+    ...Array(lowCount).fill("LOW"),
+    ...Array(mediumCount).fill("MEDIUM"),
+    ...Array(highCount).fill("HIGH"),
+    ...Array(criticalCount).fill("CRITICAL"),
+  ]).slice(0, 500);
+  while (levels.length < 500) levels.push(weightedRiskLevel());
   const now = new Date();
-  const stamp = Date.now().toString().slice(-8);
+  const batchId = `${now.getTime().toString(36).toUpperCase()}${randomToken(6)}`;
   const rows = levels.map((level, index) => {
     const rowNo = index + 1;
-    const txnDate = new Date(now.getTime() - rowNo * 37 * 60_000);
-    const bank = banks[index % banks.length];
-    const merchant = `MRC${String((index % 18) + 1).padStart(3, "0")}`;
-    const direction = index % 2 === 0 ? "INBOUND" : "OUTBOUND";
-    const base = {
-      LOW: { amount: 2_000_000 + rowNo * 31_000, currency: "VND", channel: "FIAT", fanOut: 0.08, freq: 1.2, cross: "false", scenario: "NORMAL", format: "BANK_TRANSFER" },
-      MEDIUM: { amount: 1_200_000_000 + rowNo * 1_000_000, currency: "VND", channel: "EWALLET", fanOut: 0.35, freq: 3.2, cross: "false", scenario: "ROUND_AMOUNT", format: "CARD_SETTLEMENT" },
-      HIGH: { amount: 5_500_000_000 + rowNo * 2_000_000, currency: "VND", channel: "FIAT", fanOut: 0.62, freq: 8.5, cross: "false", scenario: "FAN_OUT", format: "BULK_PAYOUT" },
-      CRITICAL: { amount: 12_000_000_000 + rowNo * 3_000_000, currency: rowNo % 3 === 0 ? "USDT" : "VND", channel: rowNo % 3 === 0 ? "CRYPTO" : "FIAT", fanOut: 0.86, freq: 12.0, cross: "true", scenario: rowNo % 2 === 0 ? "SANCTIONS_HIT" : "CRYPTO_CROSS_BORDER", format: "CRYPTO_TRANSFER" },
-    }[level as "LOW" | "MEDIUM" | "HIGH" | "CRITICAL"];
+    const txnDate = new Date(now.getTime() - randomInt(1, 72 * 60) * 60_000);
+    const bank = pick(banks);
+    const merchant = pick(merchants);
+    const direction = Math.random() < 0.52 ? "INBOUND" : "OUTBOUND";
+    const txnType = pickByLevel(level);
+    const base = riskProfile(level);
     return [
-      `IMP${stamp}${String(rowNo).padStart(4, "0")}`,
+      `IMP-${batchId}-${String(rowNo).padStart(4, "0")}-${randomToken(3)}`,
       txnDate.toISOString().slice(0, 19),
       txnDate.toISOString().slice(0, 10),
       base.amount,
       base.currency,
       base.channel,
       direction,
-      rowNo % 11 === 0 ? "SETTLEMENT" : "NORMAL",
+      txnType,
       bank,
-      `${Math.floor(100000000000 + rowNo * 7919)}`,
+      `${randomInt(100000000000, 999999999999)}`,
       merchant,
       level,
-      "browser_generated_test_500",
-      `Customer ${1000 + rowNo}`,
+      `browser_generated_random_500_${batchId}`,
+      `Customer ${randomInt(1000, 9999)}`,
       `Merchant ${merchant}`,
       base.format,
       base.fanOut,
@@ -265,4 +271,93 @@ function generateTransactionCsv() {
     ].join(",");
   });
   return [headers.join(","), ...rows].join("\n");
+}
+
+function riskProfile(level: string) {
+  const profiles = {
+    LOW: () => ({
+      amount: randomInt(250_000, 45_000_000),
+      currency: "VND",
+      channel: pick(["FIAT", "EWALLET"]),
+      fanOut: randomFloat(0.01, 0.16),
+      freq: randomFloat(0.5, 2.2),
+      cross: "false",
+      scenario: pick(["NORMAL", "SMALL_MERCHANT_SETTLEMENT", "REGULAR_PAYMENT"]),
+      format: pick(["BANK_TRANSFER", "EWALLET_SETTLEMENT", "CARD_SETTLEMENT"]),
+    }),
+    MEDIUM: () => ({
+      amount: randomInt(150_000_000, 1_900_000_000),
+      currency: pick(["VND", "USD"]),
+      channel: pick(["FIAT", "EWALLET"]),
+      fanOut: randomFloat(0.22, 0.48),
+      freq: randomFloat(2.4, 5.8),
+      cross: Math.random() < 0.18 ? "true" : "false",
+      scenario: pick(["ROUND_AMOUNT", "NEW_COUNTERPARTY", "VELOCITY_SPIKE"]),
+      format: pick(["CARD_SETTLEMENT", "BULK_PAYOUT", "BANK_TRANSFER"]),
+    }),
+    HIGH: () => ({
+      amount: randomInt(2_000_000_000, 8_500_000_000),
+      currency: pick(["VND", "USD"]),
+      channel: pick(["FIAT", "CRYPTO"]),
+      fanOut: randomFloat(0.55, 0.76),
+      freq: randomFloat(6.0, 10.5),
+      cross: Math.random() < 0.5 ? "true" : "false",
+      scenario: pick(["FAN_OUT", "STRUCTURING", "HIGH_VALUE_CROSS_BORDER"]),
+      format: pick(["BULK_PAYOUT", "WIRE_TRANSFER", "CRYPTO_TRANSFER"]),
+    }),
+    CRITICAL: () => ({
+      amount: randomInt(9_000_000_000, 25_000_000_000),
+      currency: pick(["VND", "USD", "USDT"]),
+      channel: pick(["FIAT", "CRYPTO"]),
+      fanOut: randomFloat(0.78, 0.98),
+      freq: randomFloat(11.0, 20.0),
+      cross: "true",
+      scenario: pick(["SANCTIONS_HIT", "BLACKLIST_COUNTERPARTY", "CRYPTO_CROSS_BORDER", "FRAUD_RING"]),
+      format: pick(["CRYPTO_TRANSFER", "WIRE_TRANSFER", "BULK_PAYOUT"]),
+    }),
+  } as const;
+  return profiles[level as keyof typeof profiles]();
+}
+
+function pickByLevel(level: string) {
+  if (level === "LOW") return pick(["NORMAL", "SETTLEMENT"]);
+  if (level === "MEDIUM") return pick(["NORMAL", "SETTLEMENT", "FEE"]);
+  if (level === "HIGH") return pick(["NORMAL", "REFUND", "CHARGEBACK"]);
+  return pick(["CHARGEBACK", "REVERSAL", "REFUND"]);
+}
+
+function weightedRiskLevel() {
+  const roll = Math.random();
+  if (roll < 0.52) return "LOW";
+  if (roll < 0.78) return "MEDIUM";
+  if (roll < 0.93) return "HIGH";
+  return "CRITICAL";
+}
+
+function pick<T>(items: T[]) {
+  return items[randomInt(0, items.length - 1)];
+}
+
+function shuffle<T>(items: T[]) {
+  const copy = [...items];
+  for (let index = copy.length - 1; index > 0; index -= 1) {
+    const other = randomInt(0, index);
+    [copy[index], copy[other]] = [copy[other], copy[index]];
+  }
+  return copy;
+}
+
+function randomInt(min: number, max: number) {
+  return Math.floor(Math.random() * (max - min + 1)) + min;
+}
+
+function randomFloat(min: number, max: number) {
+  return Number((Math.random() * (max - min) + min).toFixed(3));
+}
+
+function randomToken(length: number) {
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const values = new Uint32Array(length);
+  crypto.getRandomValues(values);
+  return Array.from(values, (value) => alphabet[value % alphabet.length]).join("");
 }

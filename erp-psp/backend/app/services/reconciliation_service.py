@@ -334,7 +334,7 @@ def resolve_partial(
         conn.execute(
             """
             UPDATE reconciliation_results
-            SET match_type = 'UNMATCHED', difference_reason = 'Rejected by user', resolved_by = ?, resolved_at = ?
+            SET match_type = 'UNMATCHED', difference_reason = 'UNKNOWN', resolved_by = ?, resolved_at = ?
             WHERE id = ?
             """,
             [resolved_by, now, result_id],

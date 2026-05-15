@@ -38,6 +38,36 @@ def create_all_tables(conn: duckdb.DuckDBPyConnection) -> None:
         )
         """,
         """
+        CREATE TABLE IF NOT EXISTS cost_centers (
+            code VARCHAR(40) PRIMARY KEY,
+            name VARCHAR NOT NULL,
+            company_code VARCHAR(20) NOT NULL DEFAULT 'PSP_VN',
+            responsible_person VARCHAR,
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS profit_centers (
+            code VARCHAR(40) PRIMARY KEY,
+            name VARCHAR NOT NULL,
+            company_code VARCHAR(20) NOT NULL DEFAULT 'PSP_VN',
+            segment VARCHAR,
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS internal_orders (
+            code VARCHAR(40) PRIMARY KEY,
+            name VARCHAR NOT NULL,
+            company_code VARCHAR(20) NOT NULL DEFAULT 'PSP_VN',
+            cost_center_code VARCHAR(40),
+            status VARCHAR NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN', 'RELEASED', 'CLOSED')),
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+        """
         CREATE TABLE IF NOT EXISTS customer_master (
             customer_id VARCHAR(40) PRIMARY KEY,
             name VARCHAR NOT NULL,
@@ -139,6 +169,12 @@ def create_all_tables(conn: duckdb.DuckDBPyConnection) -> None:
         )
         """,
         "COMMENT ON TABLE journal_lines IS 'DuckDB: no FK enforcement. Double-entry balance is validated before insert.'",
+        "ALTER TABLE journal_lines ADD COLUMN IF NOT EXISTS cost_center_code VARCHAR(40)",
+        "ALTER TABLE journal_lines ADD COLUMN IF NOT EXISTS profit_center_code VARCHAR(40)",
+        "ALTER TABLE journal_lines ADD COLUMN IF NOT EXISTS internal_order_code VARCHAR(40)",
+        "ALTER TABLE journal_lines ADD COLUMN IF NOT EXISTS tax_code VARCHAR(20)",
+        "ALTER TABLE journal_lines ADD COLUMN IF NOT EXISTS source_document_type VARCHAR",
+        "ALTER TABLE journal_lines ADD COLUMN IF NOT EXISTS source_document_id UUID",
 
         # ── JOURNAL ENTRY BALANCE VIEW ────────────────────────────────────────
         """
@@ -461,6 +497,101 @@ def create_all_tables(conn: duckdb.DuckDBPyConnection) -> None:
             run_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
         )
         """,
+        """
+        CREATE TABLE IF NOT EXISTS tax_codes (
+            code VARCHAR(20) PRIMARY KEY,
+            name VARCHAR NOT NULL,
+            tax_type VARCHAR NOT NULL CHECK (tax_type IN ('VAT_OUTPUT', 'VAT_INPUT', 'CIT', 'WHT')),
+            rate DECIMAL(18, 6) NOT NULL,
+            payable_account_code VARCHAR(20),
+            receivable_account_code VARCHAR(20),
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS tax_documents (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            document_ref VARCHAR UNIQUE NOT NULL,
+            source_document_type VARCHAR NOT NULL,
+            source_document_id UUID,
+            tax_code VARCHAR(20) NOT NULL,
+            taxable_amount DECIMAL(38, 6) NOT NULL,
+            tax_amount DECIMAL(38, 6) NOT NULL,
+            currency VARCHAR NOT NULL DEFAULT 'VND',
+            status VARCHAR NOT NULL DEFAULT 'DRAFT' CHECK (status IN ('DRAFT', 'POSTED', 'REVERSED')),
+            journal_entry_id UUID,
+            created_by VARCHAR NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS fixed_assets (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            asset_code VARCHAR UNIQUE NOT NULL,
+            name VARCHAR NOT NULL,
+            company_code VARCHAR(20) NOT NULL DEFAULT 'PSP_VN',
+            business_area VARCHAR(20) NOT NULL DEFAULT 'PAYMENTS',
+            cost_center_code VARCHAR(40),
+            acquisition_date DATE NOT NULL,
+            capitalization_date DATE,
+            original_cost DECIMAL(38, 6) NOT NULL,
+            currency VARCHAR NOT NULL DEFAULT 'VND',
+            useful_life_months INTEGER NOT NULL,
+            accumulated_depreciation DECIMAL(38, 6) NOT NULL DEFAULT 0,
+            status VARCHAR NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('DRAFT', 'ACTIVE', 'RETIRED', 'DISPOSED')),
+            asset_account_code VARCHAR(20) NOT NULL DEFAULT '2111',
+            accumulated_depr_account_code VARCHAR(20) NOT NULL DEFAULT '2141',
+            depreciation_expense_account_code VARCHAR(20) NOT NULL DEFAULT '642',
+            created_by VARCHAR NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            CHECK (original_cost >= 0),
+            CHECK (useful_life_months > 0)
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS fixed_asset_depreciation_runs (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            asset_id UUID NOT NULL,
+            period_name VARCHAR NOT NULL,
+            depreciation_amount DECIMAL(38, 6) NOT NULL,
+            currency VARCHAR NOT NULL DEFAULT 'VND',
+            journal_entry_id UUID,
+            run_by VARCHAR NOT NULL,
+            run_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(asset_id, period_name)
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS cost_allocation_rules (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            rule_code VARCHAR UNIQUE NOT NULL,
+            name VARCHAR NOT NULL,
+            sender_cost_center VARCHAR(40) NOT NULL,
+            receiver_cost_center VARCHAR(40) NOT NULL,
+            allocation_basis VARCHAR NOT NULL CHECK (allocation_basis IN ('PERCENTAGE', 'HEADCOUNT', 'AREA', 'USAGE_MINUTES', 'MANUAL_AMOUNT')),
+            allocation_value DECIMAL(38, 6) NOT NULL,
+            cost_element_account_code VARCHAR(20) NOT NULL DEFAULT '642',
+            secondary_cost_element_code VARCHAR(20) NOT NULL DEFAULT '943',
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+            created_by VARCHAR NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS cost_allocation_runs (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            rule_id UUID NOT NULL,
+            period_name VARCHAR NOT NULL,
+            allocated_amount DECIMAL(38, 6) NOT NULL,
+            currency VARCHAR NOT NULL DEFAULT 'VND',
+            journal_entry_id UUID,
+            status VARCHAR NOT NULL DEFAULT 'DRAFT' CHECK (status IN ('DRAFT', 'POSTED', 'REVERSED')),
+            run_by VARCHAR NOT NULL,
+            run_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(rule_id, period_name)
+        )
+        """,
 
         # ── INVOICES ──────────────────────────────────────────────────────────
         """
@@ -558,6 +689,11 @@ def create_all_tables(conn: duckdb.DuckDBPyConnection) -> None:
         "CREATE INDEX IF NOT EXISTS idx_journal_entries_company_code ON journal_entries (company_code)",
         "CREATE INDEX IF NOT EXISTS idx_invoices_customer_id ON invoices (customer_id)",
         "CREATE INDEX IF NOT EXISTS idx_bills_vendor_account_id ON bills (vendor_account_id)",
+        "CREATE INDEX IF NOT EXISTS idx_journal_lines_cost_center ON journal_lines (cost_center_code)",
+        "CREATE INDEX IF NOT EXISTS idx_journal_lines_profit_center ON journal_lines (profit_center_code)",
+        "CREATE INDEX IF NOT EXISTS idx_fixed_assets_status ON fixed_assets (status)",
+        "CREATE INDEX IF NOT EXISTS idx_tax_documents_status ON tax_documents (status)",
+        "CREATE INDEX IF NOT EXISTS idx_cost_allocation_runs_period ON cost_allocation_runs (period_name)",
     ]
 
     for stmt in statements:

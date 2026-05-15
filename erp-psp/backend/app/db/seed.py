@@ -21,6 +21,8 @@ def seed_psp_data(conn: duckdb.DuckDBPyConnection) -> None:
     _seed_users(conn)
     _seed_merchants(conn)
     _seed_fi_organization(conn)
+    _seed_co_master_data(conn)
+    _seed_tax_codes(conn)
     _seed_fiscal_periods(conn)
     _seed_approval_thresholds(conn)
     _seed_recon_tolerance(conn)
@@ -59,6 +61,8 @@ def _seed_accounts(conn: duckdb.DuckDBPyConnection) -> None:
         ("1281", "Payment Gateway Clearing",    "ASSET",     "VND",  None, "DEBIT"),
         ("131",  "Merchant Receivable",         "ASSET",     "VND",  None, "DEBIT"),
         ("1388", "Other Receivables",           "ASSET",     "VND",  None, "DEBIT"),
+        ("2111", "Fixed Assets - Equipment",    "ASSET",     "VND",  None, "DEBIT"),
+        ("2141", "Accumulated Depreciation",    "ASSET",     "VND",  None, "CREDIT"),
         ("331",  "Merchant Payable",            "LIABILITY", "VND",  None, "CREDIT"),
         ("3331", "VAT Payable",                 "LIABILITY", "VND",  None, "CREDIT"),
         ("3388", "Other Payables",              "LIABILITY", "VND",  None, "CREDIT"),
@@ -73,6 +77,7 @@ def _seed_accounts(conn: duckdb.DuckDBPyConnection) -> None:
         ("635",  "FX Loss",                     "EXPENSE",   "VND",  None, "DEBIT"),
         ("641",  "Marketing Cost",              "EXPENSE",   "VND",  None, "DEBIT"),
         ("642",  "Compliance Cost",             "EXPENSE",   "VND",  None, "DEBIT"),
+        ("943",  "CO Allocation Clearing",      "EXPENSE",   "VND",  None, "CREDIT"),
         ("811",  "Fraud Loss",                  "EXPENSE",   "VND",  None, "DEBIT"),
         ("821",  "Chargeback Loss",             "EXPENSE",   "VND",  None, "DEBIT"),
         ("831",  "Unrealized FX Gain/Loss",     "EXPENSE",   "VND",  None, "DEBIT"),
@@ -196,6 +201,75 @@ def _seed_fi_organization(conn: duckdb.DuckDBPyConnection) -> None:
 
 
 # ── FISCAL PERIODS ────────────────────────────────────────────────────────────
+
+def _seed_co_master_data(conn: duckdb.DuckDBPyConnection) -> None:
+    cost_centers = [
+        ("FIN", "Finance Operations", "finance@psp.vn"),
+        ("RISK", "Risk & Compliance", "compliance@psp.vn"),
+        ("TECH", "Platform Engineering", "admin@psp.vn"),
+        ("OPS", "Payment Operations", "finance@psp.vn"),
+    ]
+    for code, name, owner in cost_centers:
+        conn.execute(
+            """
+            INSERT INTO cost_centers (code, name, company_code, responsible_person, is_active, created_at)
+            SELECT ?, ?, 'PSP_VN', ?, TRUE, ?
+            WHERE NOT EXISTS (SELECT 1 FROM cost_centers WHERE code = ?)
+            """,
+            [code, name, owner, utcnow(), code],
+        )
+
+    profit_centers = [
+        ("PSP_FIAT", "Fiat Payment Profit Center", "PAYMENTS"),
+        ("PSP_CRYPTO", "Crypto Settlement Profit Center", "CRYPTO"),
+        ("PSP_RISK", "Risk Services Profit Center", "RISK"),
+    ]
+    for code, name, segment in profit_centers:
+        conn.execute(
+            """
+            INSERT INTO profit_centers (code, name, company_code, segment, is_active, created_at)
+            SELECT ?, ?, 'PSP_VN', ?, TRUE, ?
+            WHERE NOT EXISTS (SELECT 1 FROM profit_centers WHERE code = ?)
+            """,
+            [code, name, segment, utcnow(), code],
+        )
+
+    internal_orders = [
+        ("AML-2026", "AML monitoring rollout", "RISK", "RELEASED"),
+        ("ERP-CORE", "Financial accounting core", "FIN", "RELEASED"),
+    ]
+    for code, name, cost_center, order_status in internal_orders:
+        conn.execute(
+            """
+            INSERT INTO internal_orders (code, name, company_code, cost_center_code, status, created_at)
+            SELECT ?, ?, 'PSP_VN', ?, ?, ?
+            WHERE NOT EXISTS (SELECT 1 FROM internal_orders WHERE code = ?)
+            """,
+            [code, name, cost_center, order_status, utcnow(), code],
+        )
+
+
+def _seed_tax_codes(conn: duckdb.DuckDBPyConnection) -> None:
+    tax_codes = [
+        ("VAT0", "VAT 0%", "VAT_OUTPUT", 0, "3331", None),
+        ("VAT5", "VAT 5%", "VAT_OUTPUT", 0.05, "3331", None),
+        ("VAT10", "VAT 10%", "VAT_OUTPUT", 0.10, "3331", None),
+        ("VATIN10", "Input VAT 10%", "VAT_INPUT", 0.10, None, "1388"),
+        ("CIT20", "Corporate income tax 20%", "CIT", 0.20, "3331", None),
+    ]
+    for code, name, tax_type, rate, payable, receivable in tax_codes:
+        conn.execute(
+            """
+            INSERT INTO tax_codes (
+                code, name, tax_type, rate, payable_account_code,
+                receivable_account_code, is_active, created_at
+            )
+            SELECT ?, ?, ?, ?, ?, ?, TRUE, ?
+            WHERE NOT EXISTS (SELECT 1 FROM tax_codes WHERE code = ?)
+            """,
+            [code, name, tax_type, rate, payable, receivable, utcnow(), code],
+        )
+
 
 def _seed_fiscal_periods(conn: duckdb.DuckDBPyConnection) -> None:
     periods = [
