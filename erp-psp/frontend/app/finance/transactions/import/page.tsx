@@ -59,16 +59,16 @@ export default function TransactionImportPage() {
           </div>
         </div>
         <div className="ph-act">
-          <a className="bt ghost" href="/samples/transaction_import_500.csv" download>
+          <button className="bt ghost" type="button" onClick={downloadGeneratedCsv}>
             <Download size={14} /> Tải file mẫu 500 dòng
-          </a>
+          </button>
           <a className="bt blue" href="/executive/transaction-monitor">
             Mở Transaction Monitor <ArrowRight size={14} />
           </a>
         </div>
       </div>
 
-      <div style={{ flex: 1, overflow: "auto", padding: 18, display: "grid", gridTemplateColumns: "1.4fr 1fr", gap: 14 }}>
+      <div style={{ flex: 1, minHeight: 0, overflow: "auto", padding: "18px 18px 96px", display: "grid", gridTemplateColumns: "minmax(0, 1.4fr) minmax(360px, 1fr)", alignItems: "start", gap: 14 }}>
         <div className="pn">
           <div className="pn-h"><div className="pn-t">Bước 1 · Chọn file CSV giao dịch</div></div>
           <div style={{ padding: 24 }}>
@@ -76,7 +76,8 @@ export default function TransactionImportPage() {
               display: "block",
               border: "2px dashed var(--border2)",
               borderRadius: 8,
-              padding: 42,
+              minHeight: 220,
+              padding: 36,
               textAlign: "center",
               cursor: "pointer",
               background: "var(--bg1)",
@@ -125,10 +126,10 @@ export default function TransactionImportPage() {
         </div>
 
         {result && (
-          <div className="pn" style={{ gridColumn: "1 / -1" }}>
+          <div className="pn" style={{ gridColumn: "1 / -1", marginBottom: 40 }}>
             <div className="pn-h"><div className="pn-t">Kết quả import</div></div>
             <div style={{ padding: 18 }}>
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(6, 1fr)", gap: 10 }}>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 10 }}>
                 <Metric label="Imported" value={result.imported} tone="green" />
                 <Metric label="Skipped" value={result.skipped} tone="amber" />
                 <Metric label="LOW auto" value={result.low_auto_approved} tone="green" />
@@ -136,11 +137,14 @@ export default function TransactionImportPage() {
                 <Metric label="HIGH CFO" value={result.high_cfo_review} tone="amber" />
                 <Metric label="CRITICAL CFO" value={result.critical_cfo_review} tone="red" />
               </div>
-              <div style={{ marginTop: 16, display: "flex", gap: 10, alignItems: "center", color: "var(--green)", fontSize: 13 }}>
-                <CheckCircle2 size={16} /> Import hoàn tất. Mở Transaction Monitor để kiểm tra phân loại AI.
+              <div style={{ marginTop: 16, display: "flex", gap: 10, alignItems: "center", color: result.imported > 0 ? "var(--green)" : "#a16207", fontSize: 13, lineHeight: 1.5 }}>
+                {result.imported > 0 ? <CheckCircle2 size={16} /> : <AlertTriangle size={16} />}
+                {result.imported > 0
+                  ? "Import hoàn tất. Mở Transaction Monitor để kiểm tra phân loại AI."
+                  : "Không có dòng mới được import. File này có thể đã được import trước đó; tải file mẫu mới hoặc đổi txn_ref để test lại."}
               </div>
               {result.errors.length > 0 && (
-                <div style={{ marginTop: 14, color: "var(--muted)", fontSize: 12 }}>
+                <div style={{ marginTop: 14, color: "var(--muted)", fontSize: 12, maxHeight: 160, overflow: "auto", lineHeight: 1.55 }}>
                   {result.errors.slice(0, 8).map((err) => <div key={err}>• {err}</div>)}
                 </div>
               )}
@@ -174,4 +178,89 @@ function Metric({ label, value, tone }: { label: string; value: number; tone: "g
       <div style={{ color, fontSize: 24, fontWeight: 800 }}>{value.toLocaleString("vi-VN")}</div>
     </div>
   );
+}
+
+function downloadGeneratedCsv() {
+  const csv = generateTransactionCsv();
+  const blob = new Blob(["\uFEFF", csv], { type: "text/csv;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `transaction_import_500_${Date.now()}.csv`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
+
+function generateTransactionCsv() {
+  const headers = [
+    "txn_ref",
+    "txn_date",
+    "value_date",
+    "amount",
+    "currency",
+    "channel",
+    "direction",
+    "txn_type",
+    "counterparty_bank",
+    "counterparty_account",
+    "merchant_code",
+    "expected_risk_level",
+    "source",
+    "from_entity",
+    "to_entity",
+    "payment_format",
+    "fan_out_ratio",
+    "bank_pair_freq",
+    "is_cross_border",
+    "scenario",
+    "classification",
+  ];
+  const banks = ["VCB", "CTB", "MOMO", "ZALOPAY", "BINANCE"];
+  const levels = [
+    ...Array(250).fill("LOW"),
+    ...Array(125).fill("MEDIUM"),
+    ...Array(85).fill("HIGH"),
+    ...Array(40).fill("CRITICAL"),
+  ];
+  const now = new Date();
+  const stamp = Date.now().toString().slice(-8);
+  const rows = levels.map((level, index) => {
+    const rowNo = index + 1;
+    const txnDate = new Date(now.getTime() - rowNo * 37 * 60_000);
+    const bank = banks[index % banks.length];
+    const merchant = `MRC${String((index % 18) + 1).padStart(3, "0")}`;
+    const direction = index % 2 === 0 ? "INBOUND" : "OUTBOUND";
+    const base = {
+      LOW: { amount: 2_000_000 + rowNo * 31_000, currency: "VND", channel: "FIAT", fanOut: 0.08, freq: 1.2, cross: "false", scenario: "NORMAL", format: "BANK_TRANSFER" },
+      MEDIUM: { amount: 1_200_000_000 + rowNo * 1_000_000, currency: "VND", channel: "EWALLET", fanOut: 0.35, freq: 3.2, cross: "false", scenario: "ROUND_AMOUNT", format: "CARD_SETTLEMENT" },
+      HIGH: { amount: 5_500_000_000 + rowNo * 2_000_000, currency: "VND", channel: "FIAT", fanOut: 0.62, freq: 8.5, cross: "false", scenario: "FAN_OUT", format: "BULK_PAYOUT" },
+      CRITICAL: { amount: 12_000_000_000 + rowNo * 3_000_000, currency: rowNo % 3 === 0 ? "USDT" : "VND", channel: rowNo % 3 === 0 ? "CRYPTO" : "FIAT", fanOut: 0.86, freq: 12.0, cross: "true", scenario: rowNo % 2 === 0 ? "SANCTIONS_HIT" : "CRYPTO_CROSS_BORDER", format: "CRYPTO_TRANSFER" },
+    }[level as "LOW" | "MEDIUM" | "HIGH" | "CRITICAL"];
+    return [
+      `IMP${stamp}${String(rowNo).padStart(4, "0")}`,
+      txnDate.toISOString().slice(0, 19),
+      txnDate.toISOString().slice(0, 10),
+      base.amount,
+      base.currency,
+      base.channel,
+      direction,
+      rowNo % 11 === 0 ? "SETTLEMENT" : "NORMAL",
+      bank,
+      `${Math.floor(100000000000 + rowNo * 7919)}`,
+      merchant,
+      level,
+      "browser_generated_test_500",
+      `Customer ${1000 + rowNo}`,
+      `Merchant ${merchant}`,
+      base.format,
+      base.fanOut,
+      base.freq,
+      base.cross,
+      base.scenario,
+      "TEST_IMPORT",
+    ].join(",");
+  });
+  return [headers.join(","), ...rows].join("\n");
 }

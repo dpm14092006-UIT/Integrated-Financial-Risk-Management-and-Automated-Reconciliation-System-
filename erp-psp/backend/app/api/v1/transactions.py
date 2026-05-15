@@ -167,6 +167,24 @@ def _insert_transaction_row(conn: duckdb.DuckDBPyConnection, row: dict[str, Any]
     )
 
 
+def _replace_transaction_values(conn: duckdb.DuckDBPyConnection, transaction_id: str, updates: dict[str, Any]) -> None:
+    cursor = conn.execute("SELECT * FROM transactions WHERE id = ?", [transaction_id])
+    columns = [column[0] for column in cursor.description]
+    row = cursor.fetchone()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Transaction not found")
+
+    values = dict(zip(columns, row))
+    values.update(updates)
+
+    placeholders = ", ".join("?" for _ in columns)
+    conn.execute("DELETE FROM transactions WHERE id = ?", [transaction_id])
+    conn.execute(
+        f"INSERT INTO transactions ({', '.join(columns)}) VALUES ({placeholders})",
+        [values[column] for column in columns],
+    )
+
+
 def _parse_datetime(value: str | None) -> datetime:
     if not value:
         return datetime.utcnow()
@@ -406,63 +424,67 @@ async def import_transactions_csv(
         try:
             normalized = {str(k).strip(): (v.strip() if isinstance(v, str) else v) for k, v in row.items() if k}
             txn_ref = normalized["txn_ref"]
-            duplicate = conn.execute("SELECT 1 FROM transactions WHERE txn_ref = ?", [txn_ref]).fetchone()
-            if duplicate:
+            duplicate = conn.execute(
+                "SELECT id, risk_score, risk_status FROM transactions WHERE txn_ref = ?",
+                [txn_ref],
+            ).fetchone()
+            recover_existing = bool(duplicate and duplicate[1] is None and duplicate[2] in {"ML_SCORING", "UNSCORED"})
+            if duplicate and not recover_existing:
                 result.skipped += 1
                 result.errors.append(f"Row {row_number}: duplicate txn_ref {txn_ref}")
                 continue
 
-            transaction_id = conn.execute("SELECT uuid()").fetchone()[0]
+            transaction_id = duplicate[0] if recover_existing else conn.execute("SELECT uuid()").fetchone()[0]
             txn_date = _parse_datetime(normalized.get("txn_date"))
             amount = Decimal(str(normalized["amount"]))
             currency = normalized["currency"].upper()
             channel = normalized["channel"].upper()
             direction = normalized["direction"].upper()
 
-            _insert_transaction_row(
-                conn,
-                {
-                    "id": transaction_id,
-                    "txn_ref": txn_ref,
-                    "txn_date": txn_date,
-                    "value_date": _parse_date(normalized.get("value_date")),
-                    "amount": amount,
-                    "currency": currency,
-                    "channel": channel,
-                    "direction": direction,
-                    "txn_type": (normalized.get("txn_type") or "NORMAL").upper(),
-                    "counterparty_bank": normalized.get("counterparty_bank") or None,
-                    "counterparty_account": normalized.get("counterparty_account") or None,
-                    "merchant_code": normalized.get("merchant_code") or None,
-                    "transaction_status": "PRE_SCREENING",
-                    "ledger_status": "NONE",
-                    "risk_status": "ML_SCORING",
-                    "workflow_status": "NONE",
-                    "compliance_status": "NOT_APPLICABLE",
-                    "classification": normalized.get("classification") or None,
-                    "pre_screen_result": None,
-                    "risk_score": None,
-                    "risk_reason_codes": None,
-                    "sla_deadline": None,
-                    "assigned_to": None,
-                    "raw_payload": _row_payload(normalized),
-                    "created_at": conn.execute("SELECT CURRENT_TIMESTAMP").fetchone()[0],
-                },
-            )
+            if not recover_existing:
+                _insert_transaction_row(
+                    conn,
+                    {
+                        "id": transaction_id,
+                        "txn_ref": txn_ref,
+                        "txn_date": txn_date,
+                        "value_date": _parse_date(normalized.get("value_date")),
+                        "amount": amount,
+                        "currency": currency,
+                        "channel": channel,
+                        "direction": direction,
+                        "txn_type": (normalized.get("txn_type") or "NORMAL").upper(),
+                        "counterparty_bank": normalized.get("counterparty_bank") or None,
+                        "counterparty_account": normalized.get("counterparty_account") or None,
+                        "merchant_code": normalized.get("merchant_code") or None,
+                        "transaction_status": "PRE_SCREENING",
+                        "ledger_status": "NONE",
+                        "risk_status": "ML_SCORING",
+                        "workflow_status": "NONE",
+                        "compliance_status": "NOT_APPLICABLE",
+                        "classification": normalized.get("classification") or None,
+                        "pre_screen_result": None,
+                        "risk_score": None,
+                        "risk_reason_codes": None,
+                        "sla_deadline": None,
+                        "assigned_to": None,
+                        "raw_payload": _row_payload(normalized),
+                        "created_at": conn.execute("SELECT CURRENT_TIMESTAMP").fetchone()[0],
+                    },
+                )
 
             scored = await score_transaction(conn, transaction_id, publisher, settings)
             level = _risk_level_from_score(scored.score)
             new_txn_status, new_risk_status, new_workflow, new_compliance = _workflow_for_risk_level(level)
-            conn.execute(
-                """
-                UPDATE transactions
-                SET transaction_status = ?,
-                    risk_status = ?,
-                    workflow_status = ?,
-                    compliance_status = ?
-                WHERE id = ?
-                """,
-                [new_txn_status, new_risk_status, new_workflow, new_compliance, str(transaction_id)],
+            _replace_transaction_values(
+                conn,
+                str(transaction_id),
+                {
+                    "transaction_status": new_txn_status,
+                    "risk_status": new_risk_status,
+                    "workflow_status": new_workflow,
+                    "compliance_status": new_compliance,
+                },
             )
 
             audit_service.log(

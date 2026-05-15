@@ -1,4 +1,4 @@
-"""Risk scoring service — ML scoring với rule-based fallback.
+﻿"""Risk scoring service — ML scoring với rule-based fallback.
 
 Flow:
 1. Thử gọi BentoML ML endpoint
@@ -56,6 +56,23 @@ def compute_sla_deadline(risk_level: str, from_dt: datetime | None = None) -> da
     hours = _SLA_HOURS.get(risk_level.upper(), 72)
     return base + timedelta(hours=hours)
 
+def _replace_transaction_values(conn: duckdb.DuckDBPyConnection, txn_id: UUID, updates: dict[str, object]) -> None:
+    cursor = conn.execute("SELECT * FROM transactions WHERE id = ?", [str(txn_id)])
+    columns = [column[0] for column in cursor.description]
+    row = cursor.fetchone()
+    if not row:
+        return
+
+    values = dict(zip(columns, row))
+    values.update(updates)
+
+    placeholders = ", ".join("?" for _ in columns)
+    conn.execute("DELETE FROM transactions WHERE id = ?", [str(txn_id)])
+    conn.execute(
+        f"INSERT INTO transactions ({', '.join(columns)}) VALUES ({placeholders})",
+        [values[column] for column in columns],
+    )
+
 
 # ── PUBLIC API ────────────────────────────────────────────────────────────────
 
@@ -89,6 +106,7 @@ async def score_transaction(
         payload = _rule_based_score(txn, existing_reason_codes)
         is_fallback = True
 
+    payload = _apply_business_risk_overlay(txn, payload, existing_reason_codes)
     score = float(payload["score"])
     risk_level = str(payload["risk_level"])
     reason_codes: list[str] = list(payload.get("reason_codes", []))
@@ -137,22 +155,15 @@ async def score_transaction(
     sla_deadline = compute_sla_deadline(risk_level, scored_at)
 
     # Cập nhật transaction với risk results
-    conn.execute(
-        """
-        UPDATE transactions
-        SET risk_score         = ?,
-            risk_status        = ?,
-            risk_reason_codes  = ?,
-            sla_deadline       = ?
-        WHERE id = ?
-        """,
-        [
-            score,
-            _score_to_risk_status(score, risk_level),
-            json.dumps(reason_codes),
-            sla_deadline,
-            str(txn_id),
-        ],
+    _replace_transaction_values(
+        conn,
+        txn_id,
+        {
+            "risk_score": score,
+            "risk_status": _score_to_risk_status(score, risk_level),
+            "risk_reason_codes": json.dumps(reason_codes),
+            "sla_deadline": sla_deadline,
+        },
     )
 
     audit_service.log(
@@ -275,6 +286,76 @@ def _rule_based_score(txn: dict, existing_codes: list[str]) -> dict:
     }
 
 
+def _apply_business_risk_overlay(txn: dict, payload: dict, existing_codes: list[str]) -> dict:
+    """Apply deterministic fintech risk floors after ML scoring so obvious signals are not under-classified."""
+    adjusted = dict(payload)
+    score = float(adjusted.get("score", 0.0))
+    reason_codes: list[str] = list(adjusted.get("reason_codes", []))
+
+    def add_reason(code: str) -> None:
+        if code not in reason_codes:
+            reason_codes.append(code)
+
+    def raise_to(floor: float, code: str) -> None:
+        nonlocal score
+        if score < floor:
+            score = floor
+        add_reason(code)
+
+    amount = float(txn.get("amount", 0) or 0)
+    currency = str(txn.get("currency", "VND") or "VND").upper()
+    channel = str(txn.get("channel", "") or "").upper()
+    raw_payload = _parse_raw_payload(txn.get("raw_payload"))
+    is_cross_border = bool(raw_payload.get("is_cross_border"))
+    fan_out_ratio = _as_float(raw_payload.get("fan_out_ratio"))
+    bank_pair_freq = _as_float(raw_payload.get("bank_pair_freq"))
+    scenario = str(raw_payload.get("scenario", "") or "").upper()
+
+    critical_codes = {
+        "BLACKLIST_INTERNAL_BLACKLIST",
+        "BLACKLIST_OFAC",
+        "BLACKLIST_UN_SANCTIONS",
+        "BLACKLIST_EU_SANCTIONS",
+        "SANCTIONS_HIT",
+    }
+    if any(code in critical_codes for code in existing_codes) or scenario in {"SANCTIONS_HIT", "BLACKLIST_HIT"}:
+        raise_to(0.92, "SANCTIONS_OR_BLACKLIST")
+
+    if currency == "VND":
+        if amount >= 10_000_000_000:
+            raise_to(0.88, "EXTREME_VALUE_VND")
+        elif amount >= 5_000_000_000:
+            raise_to(0.72, "VERY_HIGH_VALUE_VND")
+        elif amount >= 1_000_000_000:
+            raise_to(0.45, "HIGH_VALUE_VND")
+    else:
+        if amount >= 250_000:
+            raise_to(0.88, "EXTREME_VALUE_FX")
+        elif amount >= 100_000:
+            raise_to(0.68, "HIGH_VALUE_FX")
+
+    if channel == "CRYPTO" and is_cross_border:
+        raise_to(0.86, "CRYPTO_CROSS_BORDER")
+    elif channel == "CRYPTO":
+        raise_to(0.55, "HIGH_RISK_CHANNEL")
+
+    if fan_out_ratio >= 0.75:
+        raise_to(0.82, "FAN_OUT_PATTERN")
+    elif fan_out_ratio >= 0.55:
+        raise_to(0.62, "ELEVATED_FAN_OUT")
+
+    if bank_pair_freq >= 8:
+        raise_to(0.66, "UNUSUAL_BANK_PAIR_FREQUENCY")
+
+    if scenario in {"ROUND_AMOUNT", "UNUSUAL_TIME"}:
+        raise_to(0.38, f"SCENARIO_{scenario}")
+
+    adjusted["score"] = round(score, 4)
+    adjusted["risk_level"] = _score_to_risk_level(score)
+    adjusted["reason_codes"] = reason_codes
+    return adjusted
+
+
 # ── PRIVATE HELPERS ───────────────────────────────────────────────────────────
 
 def _get_transaction(conn: duckdb.DuckDBPyConnection, txn_id: UUID) -> dict:
@@ -317,6 +398,23 @@ def _parse_reason_codes(raw: str | None) -> list[str]:
         return []
 
 
+def _parse_raw_payload(raw: str | None) -> dict:
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else {}
+    except (json.JSONDecodeError, TypeError):
+        return {}
+
+
+def _as_float(value: object) -> float:
+    try:
+        return float(value or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def _score_to_risk_level(score: float) -> str:
     if score >= 0.85:
         return "CRITICAL"
@@ -337,3 +435,4 @@ def _score_to_risk_status(score: float, risk_level: str) -> str:
         "LOW":      "SCORED",
     }
     return mapping.get(level, "SCORED")
+
