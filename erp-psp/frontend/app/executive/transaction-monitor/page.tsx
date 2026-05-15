@@ -392,19 +392,21 @@ export default function TransactionMonitorPage() {
   const [selectedTxn, setSelectedTxn] = useState<Txn | null>(null);
   const [processing, setProcessing] = useState(false);
   const [toast, setToast] = useState<{ msg: string; ok: boolean } | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const load = async () => {
     setLoading(true);
     try {
-      const params = new URLSearchParams({ limit: "200", offset: "0" });
+      const params = new URLSearchParams({ limit: "5000", offset: "0" });
       const resp = await fetch(`/api/v1/transactions?${params}`, { cache: "no-store" });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const json = (await resp.json()) as TxnsResp;
       setData(json);
       setLastUpdate(new Date());
-    } catch {
-      // silent — keep old data visible
+      setError(null);
+    } catch (e) {
+      setError((e as Error).message);
     } finally {
       setLoading(false);
     }
@@ -419,21 +421,32 @@ export default function TransactionMonitorPage() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  useEffect(() => {
+    if (!selectedTxn) return;
+    const fresh = data?.items.find((txn) => txn.id === selectedTxn.id);
+    if (fresh && fresh !== selectedTxn) setSelectedTxn(fresh);
+  }, [data, selectedTxn]);
+
   // ── Derived stats ──────────────────────────────────────────────────────────
   const allItems = useMemo(() => data?.items ?? [], [data]);
 
   const stats = useMemo(() => {
     let critical = 0, high = 0, medium = 0, low = 0, sumScore = 0, scored = 0;
+    let cfoReview = 0, escalated = 0, resolved = 0;
     for (const t of allItems) {
       const lv = riskLevel(t.risk_score);
       if (lv === "CRITICAL") critical++;
       else if (lv === "HIGH") high++;
       else if (lv === "MEDIUM") medium++;
       else low++;
+      if (t.workflow_status === "CFO_REVIEW") cfoReview++;
+      if (t.workflow_status === "ESCALATED") escalated++;
+      if (t.workflow_status === "RESOLVED") resolved++;
       if (t.risk_score != null) { sumScore += t.risk_score; scored++; }
     }
     return {
       critical, high, medium, low,
+      cfoReview, escalated, resolved,
       total: allItems.length,
       avgScore: scored > 0 ? sumScore / scored : 0,
       flagged: critical + high,
@@ -483,7 +496,12 @@ export default function TransactionMonitorPage() {
       const resp = await fetch(`/api/v1/transactions/${id}/review`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action }),
+        body: JSON.stringify({
+          action,
+          notes: action === "APPROVE"
+            ? "Approved from transaction monitor"
+            : "Rejected from transaction monitor",
+        }),
       });
       if (!resp.ok) {
         const err = await resp.json().catch(() => ({}));
@@ -546,6 +564,13 @@ export default function TransactionMonitorPage() {
       </div>
 
       {/* Toast */}
+      {error && (
+        <div className="mx-4 mt-2 px-3 py-2 rounded border text-[10px] font-medium flex items-center gap-2 flex-shrink-0 bg-red-500/10 border-red-500/30 text-red-400">
+          <XCircle size={11} />
+          Không tải được giao dịch: {error}
+        </div>
+      )}
+
       {toast && (
         <div className={cn(
           "mx-4 mt-2 px-3 py-2 rounded border text-[10px] font-medium flex items-center gap-2 flex-shrink-0",
@@ -589,10 +614,10 @@ export default function TransactionMonitorPage() {
             />
             <KpiCard
               accent="blue"
-              label="ĐIỂM TRUNG BÌNH"
+              label="WORKFLOW"
               value={stats.avgScore.toFixed(4)}
-              trend={{ dir: stats.avgScore > 0.5 ? "up" : "neutral", text: `${stats.total} giao dịch` }}
-              meta="AI score"
+              trend={{ dir: stats.cfoReview > 0 ? "up" : "neutral", text: `${stats.cfoReview} chờ CFO` }}
+              meta={`${stats.resolved} resolved · ${stats.escalated} escalated`}
             />
           </div>
 
@@ -872,12 +897,12 @@ export default function TransactionMonitorPage() {
               txn={selectedTxn}
               onClose={() => setSelectedTxn(null)}
               onApprove={
-                riskLevel(selectedTxn.risk_score) === "HIGH" || selectedTxn.workflow_status === "CFO_REVIEW"
+                ["CRITICAL", "HIGH"].includes(riskLevel(selectedTxn.risk_score)) || selectedTxn.workflow_status === "CFO_REVIEW"
                   ? (id) => void callReview(id, "APPROVE")
                   : undefined
               }
               onReject={
-                riskLevel(selectedTxn.risk_score) === "HIGH" || selectedTxn.workflow_status === "CFO_REVIEW"
+                ["CRITICAL", "HIGH"].includes(riskLevel(selectedTxn.risk_score)) || selectedTxn.workflow_status === "CFO_REVIEW"
                   ? (id) => void callReview(id, "REJECT")
                   : undefined
               }
