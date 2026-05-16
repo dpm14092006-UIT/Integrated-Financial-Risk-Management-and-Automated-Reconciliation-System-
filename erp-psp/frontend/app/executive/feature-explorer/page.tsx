@@ -203,7 +203,7 @@ export default function FeatureExplorerPage() {
             <div>
               <div className="font-medium mb-1">SHAP</div>
               <p className="text-[11px] text-cfo-text2">
-                Shapley values — phân chia "credit" của 1 prediction qua các
+                Shapley values — phân chia &quot;credit&quot; của 1 prediction qua các
                 features dựa trên game theory. Có cả direction (+/-) và magnitude.
               </p>
             </div>
