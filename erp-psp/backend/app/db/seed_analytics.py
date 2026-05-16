@@ -1,6 +1,5 @@
 """
-Analytics seed: generates 90 days of realistic PSP transaction data.
-Called by seed.py when the transactions table is empty (dev/demo environment).
+Optional demo seed: generates realistic PSP analytics/documents only when enabled.
 """
 
 from __future__ import annotations
@@ -666,11 +665,21 @@ def _seed_pending_journals(conn: duckdb.DuckDBPyConnection) -> None:
 # ──────────────────────────────────────────────────────────────────────────────
 # Entry point
 # ──────────────────────────────────────────────────────────────────────────────
-def seed_analytics(conn: duckdb.DuckDBPyConnection) -> None:
+def seed_analytics(
+    conn: duckdb.DuckDBPyConnection,
+    *,
+    include_transactions: bool = True,
+    include_documents: bool = True,
+) -> None:
+    if not include_transactions and not include_documents:
+        return
+
     print("[seed_analytics] Starting analytics data generation...")
     _seed_fx_rates(conn)
-    _seed_transactions_and_recon(conn)
-    _seed_invoices(conn)
-    _seed_bills(conn)
-    _seed_pending_journals(conn)
+    if include_transactions:
+        _seed_transactions_and_recon(conn)
+    if include_documents:
+        _seed_invoices(conn)
+        _seed_bills(conn)
+        _seed_pending_journals(conn)
     print("[seed_analytics] Done - all tables populated")

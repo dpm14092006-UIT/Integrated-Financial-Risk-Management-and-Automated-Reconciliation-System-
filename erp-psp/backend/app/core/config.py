@@ -14,6 +14,9 @@ class Settings(BaseSettings):
     jwt_expire_minutes: int = Field(default=30, alias="JWT_EXPIRE_MINUTES")
     environment: str = Field(default="development", alias="ENVIRONMENT")
     log_level: str = Field(default="INFO", alias="LOG_LEVEL")
+    seed_master_data: bool = Field(default=True, alias="SEED_MASTER_DATA")
+    seed_analytics_data: bool = Field(default=False, alias="SEED_ANALYTICS_DATA")
+    seed_demo_documents: bool = Field(default=False, alias="SEED_DEMO_DOCUMENTS")
     reconciliation_tolerance: str = Field(default="0.005", alias="RECONCILIATION_TOLERANCE")
     cors_origins_raw: str = Field(
         default="http://localhost:3001,http://frontend:3001",

@@ -15,7 +15,7 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def seed_psp_data(conn: duckdb.DuckDBPyConnection) -> None:
+def seed_master_data(conn: duckdb.DuckDBPyConnection) -> None:
     create_all_tables(conn)
     _seed_accounts(conn)
     _seed_users(conn)
@@ -33,23 +33,55 @@ def seed_psp_data(conn: duckdb.DuckDBPyConnection) -> None:
     _seed_blacklist_samples(conn)
     _seed_fx_rates(conn)
 
-    # Analytics data: seed if either transactions OR journal_entries is empty
-    txn_count = conn.execute("SELECT COUNT(*) FROM transactions").fetchone()[0]
-    je_count = conn.execute("SELECT COUNT(*) FROM journal_entries").fetchone()[0]
-    if txn_count == 0 or je_count == 0:
-        # Clean up any partial data from a previous failed seed
-        if txn_count > 0 and je_count == 0:
-            import logging
-            logging.getLogger(__name__).info("Cleaning partial analytics data for re-seed...")
-            for tbl in ["reconciliation_results", "bank_statements", "risk_scores",
-                        "audit_trail", "transactions", "invoices", "bills"]:
-                conn.execute(f"DELETE FROM {tbl}")  # noqa: S608
-        try:
-            from app.db.seed_analytics import seed_analytics  # noqa: PLC0415
-            seed_analytics(conn)
-        except Exception as exc:
-            import logging
-            logging.getLogger(__name__).warning("Analytics seed failed: %s", exc)
+
+def seed_demo_analytics(
+    conn: duckdb.DuckDBPyConnection,
+    *,
+    seed_analytics_data: bool = False,
+    seed_demo_documents: bool = False,
+) -> None:
+    include_transactions = seed_analytics_data and _table_count(conn, "transactions") == 0
+    include_documents = seed_demo_documents and all(
+        _table_count(conn, table) == 0 for table in ("invoices", "bills", "journal_entries")
+    )
+    if not include_transactions and not include_documents:
+        return
+
+    try:
+        from app.db.seed_analytics import seed_analytics  # noqa: PLC0415
+
+        seed_analytics(
+            conn,
+            include_transactions=include_transactions,
+            include_documents=include_documents,
+        )
+    except Exception as exc:
+        import logging
+
+        logging.getLogger(__name__).warning("Demo analytics seed failed: %s", exc)
+
+
+def seed_psp_data(
+    conn: duckdb.DuckDBPyConnection,
+    *,
+    seed_master_data_enabled: bool = True,
+    seed_analytics_data: bool = False,
+    seed_demo_documents: bool = False,
+) -> None:
+    if seed_master_data_enabled:
+        seed_master_data(conn)
+    else:
+        create_all_tables(conn)
+
+    seed_demo_analytics(
+        conn,
+        seed_analytics_data=seed_analytics_data,
+        seed_demo_documents=seed_demo_documents,
+    )
+
+
+def _table_count(conn: duckdb.DuckDBPyConnection, table: str) -> int:
+    return int(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] or 0)  # noqa: S608
 
 
 # ── ACCOUNTS ──────────────────────────────────────────────────────────────────

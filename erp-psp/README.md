@@ -24,9 +24,17 @@ Then open:
 
 Copy `.env.example` to `.env` for local changes. Application code reads settings through `backend/app/core/config.py`; it does not parse `.env` files directly.
 
+Startup seed flags:
+
+- `SEED_MASTER_DATA=true`: seed required local/dev master data such as users, company codes, chart of accounts, fiscal periods, RBAC roles, approval thresholds, tax/FX, and base PSP masters.
+- `SEED_ANALYTICS_DATA=false`: keep disabled by default so backend startup does not generate large demo transaction/reconciliation datasets.
+- `SEED_DEMO_DOCUMENTS=false`: keep disabled by default so backend startup does not generate sample invoices, bills, journals, or reconciliation documents.
+
 ## Data
 
 DuckDB and Parquet cache files are mounted at `./data`:
 
 - `data/statements`: bank statement Parquet cache.
 - `data/features`: AI feature store Parquet.
+- `data/erp.duckdb`: runtime database; rename or delete manually only when you intentionally want a clean local reset.
+- `data/statements/uploads`: imported statement files; safe to clean manually when resetting local imports.

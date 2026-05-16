@@ -11,7 +11,7 @@ from app.core.config import get_settings
 from app.core.events import configure_logging
 from app.db.connection import connect
 from app.db.migrations import run_migrations
-from app.db.seed import seed_psp_data
+from app.db.seed import seed_demo_analytics, seed_master_data
 
 logger = logging.getLogger(__name__)
 
@@ -25,8 +25,18 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # so per-request connections can open the file without conflict on Windows.
     init_conn = connect(settings.database_path)
     run_migrations(init_conn)
-    if settings.environment.lower() in {"development", "demo", "test"}:
-        seed_psp_data(init_conn)
+    seed_allowed = settings.environment.lower() in {"development", "demo", "test"}
+    if seed_allowed:
+        if settings.seed_master_data:
+            seed_master_data(init_conn)
+        if settings.seed_analytics_data or settings.seed_demo_documents:
+            seed_demo_analytics(
+                init_conn,
+                seed_analytics_data=settings.seed_analytics_data,
+                seed_demo_documents=settings.seed_demo_documents,
+            )
+    else:
+        logger.info("Skipping startup seed for ENVIRONMENT=%s", settings.environment)
     init_conn.close()
 
     redis_client = redis.from_url(settings.redis_url, decode_responses=True)
