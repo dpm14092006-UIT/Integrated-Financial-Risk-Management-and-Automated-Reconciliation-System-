@@ -37,6 +37,7 @@ def screen(
     txn_id: str,
     counterparty_account: str | None = None,
     counterparty_bank: str | None = None,
+    counterparty_name: str | None = None,
     merchant_code: str | None = None,
     amount: Decimal,
     currency: str,
@@ -50,7 +51,7 @@ def screen(
     velocity_flags: list[str] = []
     max_severity = "LOW"
 
-    # 1. Blacklist / sanction check
+    # 1. Exact-match blacklist / sanction check
     targets: list[tuple[str, str | None]] = []
     if counterparty_account:
         targets.append(("COUNTERPARTY_ACCOUNT", counterparty_account))
@@ -66,8 +67,23 @@ def screen(
             reason_codes.append(f"BLACKLIST_{hit['list_name']}")
             max_severity = _max_severity(max_severity, hit["severity"])
 
+    # 1b. Fuzzy name match for sanctions screening (OFAC/UN/SBV name lists)
+    if counterparty_name:
+        fuzzy_hits = fuzzy_check_name_blacklist(conn, counterparty_name)
+        for hit in fuzzy_hits:
+            blacklist_hits.append(hit)
+            reason_codes.append(f"BLACKLIST_FUZZY_{hit['list_name']}")
+            max_severity = _max_severity(max_severity, hit["severity"])
+
     # 2. Velocity check (rule-based — đơn giản, không cần ML)
-    velocity_flags = _check_velocity(conn, txn_ref=txn_ref, amount=amount, currency=currency)
+    velocity_flags = _check_velocity(
+        conn,
+        txn_ref=txn_ref,
+        amount=amount,
+        currency=currency,
+        counterparty_account=counterparty_account,
+        merchant_code=merchant_code,
+    )
     if velocity_flags:
         reason_codes.extend(velocity_flags)
         max_severity = _max_severity(max_severity, "MEDIUM")
@@ -175,6 +191,65 @@ def classify_transaction(
 
 # ── PRIVATE HELPERS ───────────────────────────────────────────────────────────
 
+def _normalize_for_fuzzy(s: str) -> str:
+    """Strip Vietnamese accents + lowercase + collapse whitespace.
+    Used for sanctions name matching where typos/transliteration are common.
+    """
+    import unicodedata
+    nfkd = unicodedata.normalize("NFKD", s)
+    no_accent = "".join(c for c in nfkd if not unicodedata.combining(c))
+    return " ".join(no_accent.lower().split())
+
+
+def fuzzy_check_name_blacklist(
+    conn: duckdb.DuckDBPyConnection,
+    counterparty_name: str,
+    *,
+    similarity_threshold: int = 85,
+) -> list[dict]:
+    """Fuzzy match against NAME_FUZZY blacklist entries (sanctions screening).
+
+    Uses rapidfuzz token_sort_ratio for typo-tolerant matching that handles
+    word reordering (e.g. "Smith John" vs "John Smith"). Returns hits with
+    similarity ≥ threshold (0-100). For NAME_FUZZY entries, exact match is
+    NOT enough — auditors expect fuzzy/phonetic coverage.
+    """
+    if not counterparty_name or not counterparty_name.strip():
+        return []
+    try:
+        from rapidfuzz import fuzz
+    except ImportError:
+        # Graceful fallback if rapidfuzz unavailable
+        return []
+
+    candidates = conn.execute(
+        """
+        SELECT id, entry_type, value, list_name, reason, severity
+        FROM blacklist_entries
+        WHERE entry_type = 'NAME_FUZZY'
+          AND is_active = TRUE
+          AND (expires_at IS NULL OR expires_at > CURRENT_TIMESTAMP)
+        """
+    ).fetchall()
+    normalized_input = _normalize_for_fuzzy(counterparty_name)
+    hits: list[dict] = []
+    for row in candidates:
+        normalized_candidate = _normalize_for_fuzzy(row[2])
+        score = fuzz.token_sort_ratio(normalized_input, normalized_candidate)
+        if score >= similarity_threshold:
+            hits.append({
+                "id": str(row[0]),
+                "entry_type": row[1],
+                "value": row[2],
+                "list_name": row[3],
+                "reason": row[4],
+                "severity": row[5],
+                "similarity": score,
+                "match_type": "FUZZY",
+            })
+    return hits
+
+
 def _check_blacklist(
     conn: duckdb.DuckDBPyConnection,
     entry_type: str,
@@ -206,45 +281,138 @@ def _check_velocity(
     txn_ref: str,
     amount: Decimal,
     currency: str,
+    counterparty_account: str | None = None,
+    merchant_code: str | None = None,
 ) -> list[str]:
-    """Kiểm tra velocity: số lượng giao dịch tương tự trong 1h, 24h."""
+    """Velocity check theo nhiều scope:
+    - Global: tổng số giao dịch theo currency trong 1h/24h
+    - Per-account: giao dịch của cùng counterparty_account
+    - Per-merchant: giao dịch của cùng merchant
+
+    Mỗi scope có threshold riêng để bắt được pattern khác nhau:
+    - Global → DDoS / floods
+    - Per-account → smurfing prep
+    - Per-merchant → merchant misuse / merchant-side fraud
+    """
     flags: list[str] = []
     now = datetime.now(timezone.utc)
     one_hour_ago = now - timedelta(hours=1)
     one_day_ago = now - timedelta(hours=24)
 
-    # Đếm số giao dịch cùng currency trong 1 giờ
-    count_1h = conn.execute(
+    # ── Global velocity (system-wide) ────────────────────────────────────────
+    count_1h_global = conn.execute(
         """
         SELECT COUNT(*) FROM transactions
-        WHERE currency = ?
-          AND txn_date >= ?
+        WHERE currency = ? AND txn_date >= ?
           AND transaction_status NOT IN ('VALIDATION_FAILED', 'BLOCKED')
         """,
         [currency, one_hour_ago],
     ).fetchone()[0]
-
-    if count_1h >= 20:
+    if count_1h_global >= 20:
         flags.append("VELOCITY_1H_HIGH")
 
-    # Đếm số giao dịch trong 24h
-    count_24h = conn.execute(
+    count_24h_global = conn.execute(
         """
         SELECT COUNT(*) FROM transactions
-        WHERE currency = ?
-          AND txn_date >= ?
+        WHERE currency = ? AND txn_date >= ?
           AND transaction_status NOT IN ('VALIDATION_FAILED', 'BLOCKED')
         """,
         [currency, one_day_ago],
     ).fetchone()[0]
-
-    if count_24h >= 200:
+    if count_24h_global >= 200:
         flags.append("VELOCITY_24H_HIGH")
 
-    # Round number heuristic (dấu hiệu smurfing)
+    # ── Per-account velocity (tighter thresholds) ────────────────────────────
+    if counterparty_account:
+        acc_1h = conn.execute(
+            """
+            SELECT COUNT(*) FROM transactions
+            WHERE counterparty_account = ? AND txn_date >= ?
+              AND transaction_status NOT IN ('VALIDATION_FAILED', 'BLOCKED')
+            """,
+            [counterparty_account, one_hour_ago],
+        ).fetchone()[0]
+        if acc_1h >= 10:
+            flags.append("VELOCITY_ACCOUNT_1H_HIGH")
+
+        acc_24h_row = conn.execute(
+            """
+            SELECT COUNT(*), COALESCE(SUM(amount), 0) FROM transactions
+            WHERE counterparty_account = ? AND txn_date >= ?
+              AND currency = ?
+              AND transaction_status NOT IN ('VALIDATION_FAILED', 'BLOCKED')
+            """,
+            [counterparty_account, one_day_ago, currency],
+        ).fetchone()
+        acc_24h_count, acc_24h_sum = acc_24h_row[0], Decimal(str(acc_24h_row[1] or 0))
+        if acc_24h_count >= 50:
+            flags.append("VELOCITY_ACCOUNT_24H_COUNT_HIGH")
+        # ≥5B VND total per account in 24h → high risk
+        if currency == "VND" and acc_24h_sum >= Decimal("5000000000"):
+            flags.append("VELOCITY_ACCOUNT_24H_VOLUME_HIGH")
+
+    # ── Per-merchant velocity ────────────────────────────────────────────────
+    if merchant_code:
+        mrc_24h_row = conn.execute(
+            """
+            SELECT COUNT(*), COALESCE(SUM(amount), 0) FROM transactions
+            WHERE merchant_code = ? AND txn_date >= ?
+              AND currency = ?
+              AND transaction_status NOT IN ('VALIDATION_FAILED', 'BLOCKED')
+            """,
+            [merchant_code, one_day_ago, currency],
+        ).fetchone()
+        mrc_24h_count, mrc_24h_sum = mrc_24h_row[0], Decimal(str(mrc_24h_row[1] or 0))
+        if mrc_24h_count >= 500:
+            flags.append("VELOCITY_MERCHANT_24H_COUNT_HIGH")
+        if currency == "VND" and mrc_24h_sum >= Decimal("10000000000"):
+            flags.append("VELOCITY_MERCHANT_24H_VOLUME_HIGH")
+
+    # ── Round-amount heuristic (dấu hiệu smurfing) ───────────────────────────
     amount_int = int(amount)
     if amount_int > 0 and amount == amount_int and amount_int % 1_000_000 == 0:
         flags.append("ROUND_AMOUNT_ALERT")
+
+    # ── Structuring detector (chia nhỏ tránh CTR threshold 300M VND) ─────────
+    if counterparty_account and currency == "VND" and amount < Decimal("300000000"):
+        near_threshold = conn.execute(
+            """
+            SELECT COUNT(*) FROM transactions
+            WHERE counterparty_account = ?
+              AND currency = 'VND'
+              AND amount BETWEEN 250000000 AND 299999999
+              AND txn_date >= ?
+              AND transaction_status NOT IN ('VALIDATION_FAILED', 'BLOCKED')
+            """,
+            [counterparty_account, one_day_ago],
+        ).fetchone()[0]
+        if near_threshold >= 3:
+            flags.append("STRUCTURING_DETECTED")
+
+    # ── Smurfing detector: nhiều account khác nhau gửi → cùng receiver ───────
+    if counterparty_account:
+        seven_days_ago = now - timedelta(days=7)
+        smurf_row = conn.execute(
+            """
+            SELECT COUNT(DISTINCT t2.counterparty_account) AS sender_count,
+                   AVG(t2.amount) AS avg_amt,
+                   STDDEV_SAMP(t2.amount) AS std_amt
+            FROM transactions t2
+            JOIN transactions t1 ON t1.merchant_code = t2.merchant_code
+            WHERE t1.counterparty_account = ?
+              AND t2.txn_date >= ?
+              AND t2.transaction_status NOT IN ('VALIDATION_FAILED', 'BLOCKED')
+            """,
+            [counterparty_account, seven_days_ago],
+        ).fetchone()
+        if smurf_row and smurf_row[0]:
+            sender_count = smurf_row[0]
+            avg_amt = float(smurf_row[1] or 0)
+            std_amt = float(smurf_row[2] or 0)
+            # Suspicious: ≥10 distinct senders + low CV (≤0.2 = chia đều)
+            cv = (std_amt / avg_amt) if avg_amt > 0 else 1.0
+            if sender_count >= 10 and cv < 0.2:
+                flags.append("SMURFING_DETECTED")
 
     return flags
 

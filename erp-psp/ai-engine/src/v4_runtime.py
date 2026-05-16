@@ -217,7 +217,26 @@ class V4Runtime:
             "amount_percentile_bank": 0.0,
         }
 
-        if self.conn is not None and sender_key and timestamp:
+        # ── Prefer pre-computed aggregates from caller (single source of truth) ──
+        # Backend should pass these in txn payload after computing on its own
+        # DuckDB connection. Falls back to local query only if not provided AND
+        # local DB connection exists. This eliminates train/serve skew where
+        # DATABASE_PATH was unset and all aggregates silently became 0.
+        aggregate_keys = [
+            "sender_activity", "sender_avg_log", "sender_zscore",
+            "receiver_activity", "bank_pair_freq", "txn_count_1h",
+            "txn_count_24h", "fan_out_ratio", "circular_flag",
+            "amount_percentile_bank",
+        ]
+        caller_provided_any = any(k in txn for k in aggregate_keys)
+        if caller_provided_any:
+            for k in aggregate_keys:
+                if k in txn and txn[k] is not None:
+                    try:
+                        values[k] = float(txn[k])
+                    except (TypeError, ValueError):
+                        pass
+        elif self.conn is not None and sender_key and timestamp:
             try:
                 sender_count, sender_avg, sender_std = self.conn.execute(
                     """
@@ -324,6 +343,37 @@ class V4Runtime:
         return [float(values.get(name, 0.0)) for name in self.features]
 
     def _top_feature_weights(self, vector: np.ndarray, top_n: int = 6) -> list[V4FeatureWeight]:
+        """Return per-feature contribution using TreeSHAP for CatBoost.
+
+        Falls back to |value|-based heuristic if SHAP fails. TreeSHAP gives
+        SIGNED contributions (positive = pushes score up = increase_risk,
+        negative = pushes score down = decrease_risk), which is what
+        compliance auditors need.
+        """
+        # Try real TreeSHAP first
+        shap_values = self._shap_values_for_vector(vector)
+        if shap_values is not None:
+            abs_shap = np.abs(shap_values)
+            top_idx = np.argsort(abs_shap)[::-1][:top_n]
+            # Normalize magnitudes for display weight (sum to 1)
+            top_abs = abs_shap[top_idx]
+            total = float(top_abs.sum())
+            normalized = (top_abs / total) if total > 0 else np.zeros_like(top_abs)
+            return [
+                V4FeatureWeight(
+                    feature=self.features[idx],
+                    weight=round(float(normalized[pos]), 4),
+                    value=round(float(vector[idx]), 4),
+                    direction=(
+                        "increase_risk" if shap_values[idx] > 0
+                        else "decrease_risk" if shap_values[idx] < 0
+                        else "neutral"
+                    ),
+                )
+                for pos, idx in enumerate(top_idx)
+            ]
+
+        # Fallback: original |value|-based heuristic
         abs_values = np.abs(vector.astype(float))
         total = float(abs_values.sum())
         if total <= 0:
@@ -342,6 +392,29 @@ class V4Runtime:
             )
             for pos, idx in enumerate(top_idx)
         ]
+
+    def _shap_values_for_vector(self, vector: np.ndarray) -> np.ndarray | None:
+        """Compute TreeSHAP values for a single feature vector using CatBoost.
+
+        CatBoost has a native `get_feature_importance(type=ShapValues)` that
+        returns Shapley contributions per feature without needing the `shap`
+        library. Returns None on any failure to keep scoring robust.
+        """
+        if self.catboost is None:
+            return None
+        try:
+            from catboost import Pool
+            # CatBoost expects 2D input
+            pool = Pool(data=vector.reshape(1, -1).astype(np.float32))
+            shap_matrix = self.catboost.get_feature_importance(
+                pool, type="ShapValues"
+            )
+            # shap_matrix shape: (1, n_features + 1) — last col is bias/expected_value
+            if shap_matrix is None or shap_matrix.size == 0:
+                return None
+            return np.asarray(shap_matrix[0][:-1], dtype=float)
+        except Exception:
+            return None
 
 
 def _parse_payload(raw_payload: Any) -> dict[str, Any]:

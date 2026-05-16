@@ -28,6 +28,7 @@ def seed_master_data(conn: duckdb.DuckDBPyConnection) -> None:
     _seed_tax_codes(conn)
     _seed_fiscal_periods(conn)
     _seed_fiscal_year_variants(conn)  # AFTER fiscal_periods to backfill period_number/fiscal_year
+    _seed_ai_engine_config(conn)
     _seed_approval_thresholds(conn)
     _seed_recon_tolerance(conn)
     _seed_blacklist_samples(conn)
@@ -355,6 +356,40 @@ def _seed_fi_organization(conn: duckdb.DuckDBPyConnection) -> None:
 
 
 # ── FISCAL PERIODS ────────────────────────────────────────────────────────────
+
+def _seed_ai_engine_config(conn: duckdb.DuckDBPyConnection) -> None:
+    """Seed risk thresholds (SSOT) + initial production model registry."""
+    thresholds = [
+        ("MEDIUM",   0.85, "Recommended threshold for MEDIUM risk classification"),
+        ("HIGH",     0.95, "Recommended threshold for HIGH risk + alert publish"),
+        ("CRITICAL", 0.99, "Recommended threshold for CRITICAL risk classification"),
+        ("LOW",      0.30, "Below this score = automatically NORMAL/LOW"),
+    ]
+    for name, threshold, description in thresholds:
+        conn.execute(
+            """
+            INSERT INTO risk_thresholds (name, threshold, description, updated_by, updated_at)
+            SELECT ?, ?, ?, 'system', ?
+            WHERE NOT EXISTS (SELECT 1 FROM risk_thresholds WHERE name = ?)
+            """,
+            [name, threshold, description, utcnow(), name],
+        )
+
+    # Initial production model in registry
+    conn.execute(
+        """
+        INSERT INTO ml_model_registry
+            (version, model_dir, status, canary_traffic_pct, auc, f1,
+             promoted_by, promoted_at, notes, created_at)
+        SELECT 'v4_20m_2026_05', 'ai-engine/models/20m', 'PRODUCTION', 100,
+               0.9908, 0.5297, 'system', ?,
+               'V4 ensemble: CatBoost + HistGB + ExtraTrees + IF + LR meta. AUC 0.9908 on IBM AMLSim test.',
+               ?
+        WHERE NOT EXISTS (SELECT 1 FROM ml_model_registry WHERE version = 'v4_20m_2026_05')
+        """,
+        [utcnow(), utcnow()],
+    )
+
 
 def _seed_fiscal_year_variants(conn: duckdb.DuckDBPyConnection) -> None:
     """Seed SAP fiscal year variants. K4 (calendar) là default cho VN."""

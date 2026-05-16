@@ -113,7 +113,11 @@ async def root() -> dict[str, str]:
 async def score(request: RiskRequest) -> dict[str, Any]:
     payload = request.model_dump()
     if runtime is not None:
-        return runtime.predict_transaction(payload).model_dump()
+        from fastapi.concurrency import run_in_threadpool
+        # predict_transaction is CPU-bound — offload to threadpool so async event
+        # loop is not blocked when many concurrent requests arrive.
+        result = await run_in_threadpool(runtime.predict_transaction, payload)
+        return result.model_dump()
     return _heuristic_score(payload)
 
 
@@ -121,7 +125,9 @@ async def score(request: RiskRequest) -> dict[str, Any]:
 async def predict(requests: list[RiskRequest | dict[str, Any]]) -> list[dict[str, Any]]:
     payloads = [item if isinstance(item, dict) else item.model_dump() for item in requests]
     if runtime is not None:
-        return [prediction.model_dump() for prediction in runtime.predict_transactions(payloads)]
+        from fastapi.concurrency import run_in_threadpool
+        predictions = await run_in_threadpool(runtime.predict_transactions, payloads)
+        return [prediction.model_dump() for prediction in predictions]
     return [_heuristic_score(payload) for payload in payloads]
 
 

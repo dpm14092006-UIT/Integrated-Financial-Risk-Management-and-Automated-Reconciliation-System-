@@ -408,7 +408,7 @@ def _get_transactions(conn: duckdb.DuckDBPyConnection, txn_ids: list[UUID]) -> d
     ).fetchall()
     txns: dict[str, dict] = {}
     for row in rows:
-        txns[str(row[0])] = {
+        txn_data = {
             "transaction_id": str(row[0]),
             "txn_ref":             row[1],
             "txn_date":            row[2].isoformat() if hasattr(row[2], "isoformat") else str(row[2]),
@@ -423,7 +423,114 @@ def _get_transactions(conn: duckdb.DuckDBPyConnection, txn_ids: list[UUID]) -> d
             "risk_reason_codes":   row[11],
             "merchant_code":       row[12],
         }
+        # Compute aggregates from the SAME DB connection that runs ML scoring,
+        # ensuring single source of truth (no DATABASE_PATH drift in ai-engine).
+        aggs = _compute_runtime_aggregates(conn, txn_data)
+        txn_data.update(aggs)
+        txns[str(row[0])] = txn_data
     return txns
+
+
+def _compute_runtime_aggregates(conn: duckdb.DuckDBPyConnection, txn: dict) -> dict:
+    """Compute the 10 aggregate features the ML model expects.
+
+    Backend computes these from its own DuckDB connection and passes them
+    along in the predict payload. This eliminates the train/serve skew where
+    ai-engine.v4_runtime would query DuckDB itself (requiring DATABASE_PATH)
+    and silently return zeros when unset.
+    """
+    import math
+    sender_key = txn.get("counterparty_account") or txn.get("merchant_code")
+    receiver_key = txn.get("merchant_code") or txn.get("counterparty_account")
+    timestamp = txn.get("txn_date")
+    amount = float(txn.get("amount", 0) or 0)
+    counterparty_bank = txn.get("counterparty_bank")
+
+    defaults = {
+        "sender_activity": 0.0, "sender_avg_log": 0.0, "sender_zscore": 0.0,
+        "receiver_activity": 0.0, "bank_pair_freq": 0.0,
+        "txn_count_1h": 0.0, "txn_count_24h": 0.0,
+        "fan_out_ratio": 0.0, "circular_flag": 0.0,
+        "amount_percentile_bank": 0.0,
+    }
+    if not sender_key or not timestamp:
+        return defaults
+
+    try:
+        sender_count, sender_avg, sender_std = conn.execute(
+            """SELECT COUNT(*), AVG(amount), STDDEV_POP(amount)
+               FROM transactions
+               WHERE merchant_code = ? OR counterparty_account = ?""",
+            [sender_key, sender_key],
+        ).fetchone()
+        defaults["sender_activity"] = math.log1p(int(sender_count or 0))
+        defaults["sender_avg_log"] = math.log1p(max(float(sender_avg or 0.0), 0.0))
+        z = (amount - float(sender_avg or 0.0)) / max(float(sender_std or 1.0), 1.0)
+        defaults["sender_zscore"] = max(-10.0, min(10.0, z))
+
+        receiver_count = conn.execute(
+            """SELECT COUNT(*) FROM transactions
+               WHERE merchant_code = ? OR counterparty_account = ?""",
+            [receiver_key, receiver_key],
+        ).fetchone()[0]
+        defaults["receiver_activity"] = math.log1p(int(receiver_count or 0))
+
+        if counterparty_bank:
+            bank_count = conn.execute(
+                "SELECT COUNT(*) FROM transactions WHERE counterparty_bank = ?",
+                [counterparty_bank],
+            ).fetchone()[0]
+            defaults["bank_pair_freq"] = math.log1p(int(bank_count or 0))
+
+        defaults["txn_count_1h"] = float(conn.execute(
+            """SELECT COUNT(*) FROM transactions
+               WHERE (merchant_code = ? OR counterparty_account = ?)
+                 AND txn_date BETWEEN CAST(? AS TIMESTAMP) - INTERVAL '1 hour'
+                                  AND CAST(? AS TIMESTAMP)""",
+            [sender_key, sender_key, timestamp, timestamp],
+        ).fetchone()[0] or 0)
+
+        defaults["txn_count_24h"] = float(conn.execute(
+            """SELECT COUNT(*) FROM transactions
+               WHERE (merchant_code = ? OR counterparty_account = ?)
+                 AND txn_date BETWEEN CAST(? AS TIMESTAMP) - INTERVAL '24 hour'
+                                  AND CAST(? AS TIMESTAMP)""",
+            [sender_key, sender_key, timestamp, timestamp],
+        ).fetchone()[0] or 0)
+
+        unique_recipients = int(conn.execute(
+            """SELECT COUNT(DISTINCT COALESCE(counterparty_account, merchant_code))
+               FROM transactions
+               WHERE (merchant_code = ? OR counterparty_account = ?)
+                 AND txn_date BETWEEN CAST(? AS TIMESTAMP) - INTERVAL '24 hour'
+                                  AND CAST(? AS TIMESTAMP)""",
+            [sender_key, sender_key, timestamp, timestamp],
+        ).fetchone()[0] or 0)
+        defaults["fan_out_ratio"] = max(0.0, min(1.0,
+            unique_recipients / max(defaults["txn_count_24h"], 1.0)))
+
+        defaults["circular_flag"] = float(bool(conn.execute(
+            """SELECT 1 FROM transactions
+               WHERE merchant_code = ? AND counterparty_account = ?
+                 AND txn_date BETWEEN CAST(? AS TIMESTAMP) - INTERVAL '48 hour'
+                                  AND CAST(? AS TIMESTAMP)
+               LIMIT 1""",
+            [receiver_key, sender_key, timestamp, timestamp],
+        ).fetchone()))
+
+        if counterparty_bank:
+            le_count, total_count = conn.execute(
+                """SELECT SUM(CASE WHEN amount <= ? THEN 1 ELSE 0 END), COUNT(*)
+                   FROM transactions WHERE counterparty_bank = ?""",
+                [amount, counterparty_bank],
+            ).fetchone()
+            total = int(total_count or 0)
+            defaults["amount_percentile_bank"] = max(0.0, min(1.0,
+                (int(le_count or 0) / total) if total else 0.0))
+    except Exception:
+        pass
+
+    return defaults
 
 
 def _parse_reason_codes(raw: str | None) -> list[str]:

@@ -444,6 +444,74 @@ def create_all_tables(conn: duckdb.DuckDBPyConnection) -> None:
         )
         """,
 
+        # ── DRIFT MONITORING (online PSI tracking) ────────────────────────────
+        """
+        CREATE TABLE IF NOT EXISTS drift_monitoring_runs (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            window_start TIMESTAMPTZ NOT NULL,
+            window_end TIMESTAMPTZ NOT NULL,
+            psi DECIMAL(10, 6) NOT NULL,
+            severity VARCHAR(20) NOT NULL CHECK (severity IN ('OK', 'WATCH', 'ALERT')),
+            sample_size INTEGER NOT NULL,
+            fallback_rate DECIMAL(10, 6) NOT NULL,
+            distribution_json VARCHAR NOT NULL,
+            findings_json VARCHAR NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+        "COMMENT ON TABLE drift_monitoring_runs IS 'Online drift monitoring: PSI on risk_score distribution per window. ALERT severity → retraining needed.'",
+        "CREATE INDEX IF NOT EXISTS idx_drift_window ON drift_monitoring_runs (window_end)",
+
+        # ── ML MODEL REGISTRY (Phase 3 C1) ───────────────────────────────────
+        """
+        CREATE TABLE IF NOT EXISTS ml_model_registry (
+            version VARCHAR PRIMARY KEY,
+            model_dir VARCHAR NOT NULL,
+            status VARCHAR NOT NULL CHECK (status IN
+                ('CANDIDATE', 'SHADOW', 'CANARY', 'PRODUCTION', 'RETIRED')),
+            canary_traffic_pct INTEGER NOT NULL DEFAULT 0
+                CHECK (canary_traffic_pct BETWEEN 0 AND 100),
+            auc DECIMAL(10, 6),
+            f1 DECIMAL(10, 6),
+            promoted_by VARCHAR,
+            promoted_at TIMESTAMPTZ,
+            retired_at TIMESTAMPTZ,
+            notes VARCHAR,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+        "COMMENT ON TABLE ml_model_registry IS 'Model lifecycle: CANDIDATE→SHADOW→CANARY→PRODUCTION→RETIRED. Multiple PRODUCTION allowed during A/B; canary_traffic_pct routes traffic by txn_id hash.'",
+
+        # ── REVIEW FEEDBACK (Phase 3 C3) ──────────────────────────────────────
+        """
+        CREATE TABLE IF NOT EXISTS review_feedback (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            transaction_id UUID NOT NULL,
+            risk_score_id UUID,
+            original_score DECIMAL(10, 6),
+            original_risk_level VARCHAR(20),
+            analyst_decision VARCHAR(30) NOT NULL CHECK (analyst_decision IN
+                ('TRUE_POSITIVE', 'FALSE_POSITIVE', 'TRUE_NEGATIVE', 'FALSE_NEGATIVE')),
+            reviewer VARCHAR NOT NULL,
+            reviewed_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            notes VARCHAR
+        )
+        """,
+        "COMMENT ON TABLE review_feedback IS 'Analyst REVIEW outcomes for retraining feedback loop. TRUE/FALSE × POSITIVE/NEGATIVE → confusion-matrix-friendly labels.'",
+        "CREATE INDEX IF NOT EXISTS idx_review_txn ON review_feedback (transaction_id)",
+
+        # ── RISK THRESHOLDS (Phase 3 C4 — SSOT) ──────────────────────────────
+        """
+        CREATE TABLE IF NOT EXISTS risk_thresholds (
+            name VARCHAR(20) PRIMARY KEY,
+            threshold DECIMAL(10, 6) NOT NULL,
+            description VARCHAR,
+            updated_by VARCHAR NOT NULL DEFAULT 'system',
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+        "COMMENT ON TABLE risk_thresholds IS 'Single source of truth for risk thresholds. Backend & ai-engine both read from here.'",
+
         # ── STR REPORTS (full compliance workflow) ────────────────────────────
         """
         CREATE TABLE IF NOT EXISTS str_reports (

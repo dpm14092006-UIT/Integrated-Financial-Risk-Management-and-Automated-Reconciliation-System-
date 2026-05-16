@@ -25,6 +25,7 @@ os.environ.setdefault("REDIS_URL", "redis://localhost:6379/0")
 from app.db.migrations import create_all_tables
 from app.db.seed import (
     _seed_accounts,
+    _seed_ai_engine_config,
     _seed_approval_thresholds,
     _seed_blacklist_samples,
     _seed_co_master_data,
@@ -56,6 +57,7 @@ def _seed_base_data(conn):
     _seed_tax_codes(conn)
     _seed_fiscal_periods(conn)
     _seed_fiscal_year_variants(conn)  # AFTER fiscal_periods to backfill period_number/fiscal_year
+    _seed_ai_engine_config(conn)
     _seed_approval_thresholds(conn)
     _seed_recon_tolerance(conn)
     _seed_blacklist_samples(conn)

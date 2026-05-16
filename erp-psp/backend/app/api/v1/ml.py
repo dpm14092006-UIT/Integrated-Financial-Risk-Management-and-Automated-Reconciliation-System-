@@ -419,3 +419,227 @@ async def ml_overview() -> dict[str, Any]:
             "latest_version": latest,
         },
     }
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Model Registry / Lifecycle endpoints (Phase 3)
+# ─────────────────────────────────────────────────────────────────────────────
+
+import duckdb
+from pydantic import BaseModel, Field
+
+from app.core.dependencies import get_db
+from app.core.rbac import get_current_user
+from app.services import drift_monitor_service, ml_lifecycle_service
+
+
+class ModelRegisterRequest(BaseModel):
+    version: str = Field(..., min_length=3)
+    model_dir: str
+    auc: float | None = None
+    f1: float | None = None
+    notes: str | None = None
+
+
+class ModelPromoteCanaryRequest(BaseModel):
+    traffic_pct: int = Field(default=5, ge=1, le=50)
+
+
+class ModelRollbackRequest(BaseModel):
+    reason: str = Field(..., min_length=5)
+
+
+class ThresholdUpdateRequest(BaseModel):
+    threshold: float = Field(..., ge=0.0, le=1.0)
+
+
+class FeedbackRequest(BaseModel):
+    transaction_id: str
+    analyst_decision: str = Field(..., description="TRUE_POSITIVE | FALSE_POSITIVE | TRUE_NEGATIVE | FALSE_NEGATIVE")
+    notes: str | None = None
+
+
+@router.get("/models", summary="List registered models")
+async def list_registered_models(
+    conn: Annotated[duckdb.DuckDBPyConnection, Depends(get_db)],
+    status_filter: str | None = None,
+) -> list[dict]:
+    return ml_lifecycle_service.list_models(conn, status_filter=status_filter)
+
+
+@router.post("/models", status_code=status.HTTP_201_CREATED, summary="Register new CANDIDATE model")
+async def register_model_endpoint(
+    payload: ModelRegisterRequest,
+    conn: Annotated[duckdb.DuckDBPyConnection, Depends(get_db)],
+    current_user: Annotated[dict, Depends(get_current_user)],
+) -> dict:
+    return ml_lifecycle_service.register_model(
+        conn,
+        version=payload.version,
+        model_dir=payload.model_dir,
+        auc=payload.auc, f1=payload.f1, notes=payload.notes,
+        registered_by=current_user["sub"],
+    )
+
+
+@router.patch("/models/{version}/promote/shadow", summary="Promote to SHADOW")
+async def promote_shadow(
+    version: str,
+    conn: Annotated[duckdb.DuckDBPyConnection, Depends(get_db)],
+    current_user: Annotated[dict, Depends(get_current_user)],
+) -> dict:
+    return ml_lifecycle_service.promote_to_shadow(conn, version, promoted_by=current_user["sub"])
+
+
+@router.patch("/models/{version}/promote/canary", summary="Promote to CANARY")
+async def promote_canary(
+    version: str,
+    payload: ModelPromoteCanaryRequest,
+    conn: Annotated[duckdb.DuckDBPyConnection, Depends(get_db)],
+    current_user: Annotated[dict, Depends(get_current_user)],
+) -> dict:
+    return ml_lifecycle_service.promote_to_canary(
+        conn, version, traffic_pct=payload.traffic_pct,
+        promoted_by=current_user["sub"],
+    )
+
+
+@router.patch("/models/{version}/promote/production", summary="Promote to PRODUCTION")
+async def promote_production(
+    version: str,
+    conn: Annotated[duckdb.DuckDBPyConnection, Depends(get_db)],
+    current_user: Annotated[dict, Depends(get_current_user)],
+) -> dict:
+    return ml_lifecycle_service.promote_to_production(
+        conn, version, promoted_by=current_user["sub"]
+    )
+
+
+@router.patch("/models/{version}/rollback", summary="Emergency rollback to a previous model")
+async def rollback_model(
+    version: str,
+    payload: ModelRollbackRequest,
+    conn: Annotated[duckdb.DuckDBPyConnection, Depends(get_db)],
+    current_user: Annotated[dict, Depends(get_current_user)],
+) -> dict:
+    return ml_lifecycle_service.rollback_to(
+        conn, version,
+        performed_by=current_user["sub"], reason=payload.reason,
+    )
+
+
+@router.get("/models/production/active", summary="Get currently-active PRODUCTION model")
+async def get_active_production_model(
+    conn: Annotated[duckdb.DuckDBPyConnection, Depends(get_db)],
+) -> dict:
+    model = ml_lifecycle_service.get_production_model(conn)
+    if not model:
+        raise HTTPException(404, "No PRODUCTION model registered")
+    return model
+
+
+# ── THRESHOLDS (SSOT) ─────────────────────────────────────────────────────────
+
+@router.get("/thresholds", summary="List all risk thresholds (SSOT)")
+async def list_thresholds_endpoint(
+    conn: Annotated[duckdb.DuckDBPyConnection, Depends(get_db)],
+) -> list[dict]:
+    return ml_lifecycle_service.list_thresholds(conn)
+
+
+@router.patch("/thresholds/{name}", summary="Update a risk threshold")
+async def update_threshold_endpoint(
+    name: str,
+    payload: ThresholdUpdateRequest,
+    conn: Annotated[duckdb.DuckDBPyConnection, Depends(get_db)],
+    current_user: Annotated[dict, Depends(get_current_user)],
+) -> dict:
+    return ml_lifecycle_service.update_threshold(
+        conn, name=name, threshold=payload.threshold,
+        updated_by=current_user["sub"],
+    )
+
+
+# ── FEEDBACK LOOP ─────────────────────────────────────────────────────────────
+
+@router.post("/feedback", status_code=status.HTTP_201_CREATED, summary="Submit analyst review feedback")
+async def submit_feedback(
+    payload: FeedbackRequest,
+    conn: Annotated[duckdb.DuckDBPyConnection, Depends(get_db)],
+    current_user: Annotated[dict, Depends(get_current_user)],
+) -> dict:
+    return ml_lifecycle_service.submit_review_feedback(
+        conn,
+        transaction_id=payload.transaction_id,
+        analyst_decision=payload.analyst_decision,
+        reviewer=current_user["sub"],
+        notes=payload.notes,
+    )
+
+
+@router.get("/feedback", summary="List recent feedback")
+async def list_feedback_endpoint(
+    conn: Annotated[duckdb.DuckDBPyConnection, Depends(get_db)],
+    decision_filter: str | None = None,
+    limit: int = 100,
+) -> list[dict]:
+    return ml_lifecycle_service.list_feedback(
+        conn, decision_filter=decision_filter, limit=limit
+    )
+
+
+@router.get("/feedback/metrics", summary="Aggregate precision/recall from analyst feedback")
+async def feedback_metrics(
+    conn: Annotated[duckdb.DuckDBPyConnection, Depends(get_db)],
+    days: int = 30,
+) -> dict:
+    return ml_lifecycle_service.get_feedback_metrics(conn, days=days)
+
+
+# ── DRIFT MONITORING ──────────────────────────────────────────────────────────
+
+@router.get("/drift", summary="Run drift check on recent risk_scores")
+async def drift_check(
+    conn: Annotated[duckdb.DuckDBPyConnection, Depends(get_db)],
+    window_hours: int = 1,
+) -> dict:
+    report = drift_monitor_service.hourly_drift_check(conn, window_hours=window_hours)
+    drift_monitor_service.store_drift_report(conn, report)
+    return {
+        "psi": report.psi,
+        "severity": report.severity,
+        "sample_size": report.sample_size,
+        "fallback_rate": report.fallback_rate,
+        "score_level_distribution": report.score_level_distribution,
+        "findings": report.findings,
+        "window_start": report.window_start,
+        "window_end": report.window_end,
+    }
+
+
+@router.get("/drift/history", summary="Recent drift check history")
+async def drift_history(
+    conn: Annotated[duckdb.DuckDBPyConnection, Depends(get_db)],
+    limit: int = 50,
+) -> list[dict]:
+    rows = conn.execute(
+        """
+        SELECT id, window_start, window_end, psi, severity,
+               sample_size, fallback_rate, distribution_json, findings_json, created_at
+        FROM drift_monitoring_runs
+        ORDER BY window_end DESC LIMIT ?
+        """,
+        [limit],
+    ).fetchall()
+    return [
+        {
+            "id": str(r[0]),
+            "window_start": r[1], "window_end": r[2],
+            "psi": float(r[3]), "severity": r[4],
+            "sample_size": r[5], "fallback_rate": float(r[6]),
+            "distribution": json.loads(r[7]),
+            "findings": json.loads(r[8]),
+            "created_at": r[9],
+        }
+        for r in rows
+    ]

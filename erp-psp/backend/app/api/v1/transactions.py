@@ -17,6 +17,7 @@ from app.core.dependencies import get_db, get_event_publisher
 from app.core.event_publisher import EventPublisher
 from app.core.rbac import Role, get_current_user, require_role
 from app.services import audit_service
+from app.services.pre_screening_service import screen as pre_screen
 from app.services.risk_service import score_transaction, score_transactions_batch
 
 
@@ -510,9 +511,58 @@ async def create_transaction(
     payload: TransactionCreate,
     conn: Annotated[duckdb.DuckDBPyConnection, Depends(get_db)],
     current_user: Annotated[dict, Depends(get_current_user)],
+    publisher: Annotated[EventPublisher, Depends(get_event_publisher)],
 ) -> dict[str, Any]:
+    """Create transaction with inline pre-screen + ML risk scoring.
+
+    Flow:
+      1. Pre-screen synchronously — BLOCK on critical hits (return 403)
+      2. Insert transaction with PENDING_SCORING risk status
+      3. Inline ML scoring with 2s SLA — fallback to rule-based on timeout
+      4. Return full transaction including risk_assessment
+    """
+    import asyncio
     data = _normalize_payload(payload.model_dump())
+    settings = get_settings()
     transaction_id = conn.execute("SELECT uuid()").fetchone()[0]
+
+    # ── Step 1: Pre-screen (blacklist, velocity, AML typology) ───────────────
+    try:
+        pre_screen_result = pre_screen(
+            conn,
+            txn_id=str(transaction_id),
+            counterparty_account=data.get("counterparty_account"),
+            counterparty_bank=data.get("counterparty_bank"),
+            merchant_code=data.get("merchant_code"),
+            amount=Decimal(str(data["amount"])),
+            currency=data["currency"],
+            channel=data["channel"],
+            txn_ref=data["txn_ref"],
+            performed_by=current_user.get("sub", "system"),
+        )
+    except Exception as exc:
+        # Pre-screen failure shouldn't block transaction — log and continue
+        import logging
+        logging.getLogger(__name__).warning("Pre-screen failed: %s", exc)
+        pre_screen_result = None
+
+    # BLOCK on critical pre-screen hits
+    if pre_screen_result and pre_screen_result.recommendation == "BLOCK":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "message": "Transaction blocked by pre-screen",
+                "severity": pre_screen_result.severity,
+                "reason_codes": pre_screen_result.reason_codes,
+                "blacklist_hits": pre_screen_result.blacklist_hits,
+            },
+        )
+
+    # Set risk_status based on pre-screen recommendation
+    if pre_screen_result and pre_screen_result.recommendation == "REVIEW":
+        data["risk_status"] = "PRE_SCREEN_REVIEW"
+
+    # ── Step 2: Insert transaction ──────────────────────────────────────────
     try:
         _insert_transaction_row(
             conn,
@@ -540,6 +590,7 @@ async def create_transaction(
         )
     except duckdb.ConstraintException as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
     audit_service.log(
         conn,
         entity_type="transaction",
@@ -549,7 +600,43 @@ async def create_transaction(
         field_name="txn_ref",
         new_value=data["txn_ref"],
     )
-    return _get_transaction(conn, str(transaction_id))
+
+    # ── Step 3: Inline ML scoring with SLA ──────────────────────────────────
+    risk_assessment: dict[str, Any] | None = None
+    try:
+        scored = await asyncio.wait_for(
+            score_transaction(conn, UUID(str(transaction_id)), publisher, settings),
+            timeout=2.0,
+        )
+        level = _risk_level_from_score(scored.score)
+        _, _, new_workflow, _ = _workflow_for_risk_level(level)
+        risk_assessment = {
+            "score": float(scored.score),
+            "risk_level": level,
+            "reason_codes": list(scored.reason_codes or []),
+            "model_version": scored.model_version,
+            "is_fallback": scored.is_fallback,
+            "workflow_status": new_workflow,
+        }
+    except asyncio.TimeoutError:
+        # Async fallback — keep PENDING_SCORING status, batch job will pick up
+        risk_assessment = {"score": None, "risk_level": "PENDING_SCORING",
+                           "reason_codes": ["INLINE_TIMEOUT"], "is_fallback": True}
+    except Exception as exc:
+        import logging
+        logging.getLogger(__name__).warning("Inline scoring failed: %s", exc)
+        risk_assessment = {"score": None, "risk_level": "PENDING_SCORING",
+                           "reason_codes": ["SCORING_ERROR"], "is_fallback": True}
+
+    txn = _get_transaction(conn, str(transaction_id))
+    txn["pre_screen_result"] = {
+        "passed": pre_screen_result.passed if pre_screen_result else None,
+        "recommendation": pre_screen_result.recommendation if pre_screen_result else None,
+        "severity": pre_screen_result.severity if pre_screen_result else None,
+        "reason_codes": list(pre_screen_result.reason_codes) if pre_screen_result else [],
+    } if pre_screen_result else None
+    txn["risk_assessment"] = risk_assessment
+    return txn
 
 
 @router.post(
