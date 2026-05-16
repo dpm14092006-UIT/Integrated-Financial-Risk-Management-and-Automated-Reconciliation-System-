@@ -74,25 +74,39 @@ def run_fx_revaluation(
     if existing is not None:
         raise ValueError(f"Đã có FX revaluation cho kỳ {period_name}. Không thể chạy lại.")
 
-    # Bước 1: Lấy FX rates cuối ngày
-    rates = _get_closing_rates(conn, as_of_date)
-    if not rates:
+    def _record_and_return(skipped_reason: str) -> RevaluationResult:
+        """Always record the run so the period cannot be re-run."""
+        conn.execute(
+            """
+            INSERT INTO fx_revaluation_runs (
+                id, period_name, run_date, total_gain_vnd, total_loss_vnd,
+                net_pnl_vnd, journal_entry_id, run_by, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [str(run_id), period_name, as_of_date, 0, 0, 0, None,
+             created_by, datetime.now(timezone.utc)],
+        )
+        audit_service.log(
+            conn, entity_type="fx_revaluation", entity_id=str(run_id),
+            action="SKIP", performed_by=created_by,
+            reason=f"FX revaluation kỳ {period_name}: {skipped_reason}",
+        )
         return RevaluationResult(
             run_id=run_id, period_name=period_name, as_of_date=as_of_date,
             lines=[], total_gain=Decimal("0"), total_loss=Decimal("0"),
             net_pnl=Decimal("0"), journal_entry_id=None,
-            skipped_reason="Không có FX rate nào cho ngày này",
+            skipped_reason=skipped_reason,
         )
+
+    # Bước 1: Lấy FX rates cuối ngày
+    rates = _get_closing_rates(conn, as_of_date)
+    if not rates:
+        return _record_and_return("Không có FX rate nào cho ngày này")
 
     # Bước 2: Lấy số dư ngoại tệ từ journal lines
     reval_lines = _compute_revaluation_lines(conn, as_of_date, rates)
     if not reval_lines:
-        return RevaluationResult(
-            run_id=run_id, period_name=period_name, as_of_date=as_of_date,
-            lines=[], total_gain=Decimal("0"), total_loss=Decimal("0"),
-            net_pnl=Decimal("0"), journal_entry_id=None,
-            skipped_reason="Không có số dư ngoại tệ cần revaluation",
-        )
+        return _record_and_return("Không có số dư ngoại tệ cần revaluation")
 
     total_gain = sum(ln.unrealized_pnl for ln in reval_lines if ln.unrealized_pnl > 0)
     total_loss = sum(-ln.unrealized_pnl for ln in reval_lines if ln.unrealized_pnl < 0)

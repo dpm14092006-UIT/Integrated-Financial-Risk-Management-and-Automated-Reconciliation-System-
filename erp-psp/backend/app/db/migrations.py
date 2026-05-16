@@ -120,10 +120,19 @@ def create_all_tables(conn: duckdb.DuckDBPyConnection) -> None:
         )
         """,
         "COMMENT ON TABLE fiscal_periods IS 'Accounting period control. LOCKED periods reject new journal entries. Reopening requires Chief Accountant approval and is recorded in audit_trail.'",
+        """
+        CREATE TABLE IF NOT EXISTS fiscal_period_closing_runs (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            period_name VARCHAR NOT NULL,
+            closed_by VARCHAR NOT NULL,
+            closed_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            status VARCHAR NOT NULL CHECK (status IN ('PASSED', 'FORCED', 'FAILED')),
+            checks_json VARCHAR NOT NULL,
+            reason VARCHAR
+        )
+        """,
+        "COMMENT ON TABLE fiscal_period_closing_runs IS 'Period close evidence: checklist snapshot, closer, timestamp, and reason. Fiscal period status is set to LOCKED after close.'",
         "DROP VIEW IF EXISTS journal_entry_balance_check",
-        "DROP INDEX IF EXISTS idx_journal_entries_status",
-        "DROP INDEX IF EXISTS idx_journal_entries_entry_date",
-        "DROP INDEX IF EXISTS idx_journal_entries_company_code",
 
         # ── JOURNAL ENTRIES (with DRAFT, maker-checker, reversing) ───────────
         """
@@ -150,6 +159,12 @@ def create_all_tables(conn: duckdb.DuckDBPyConnection) -> None:
         "COMMENT ON TABLE journal_entries IS 'Append-only ledger. POSTED entries are immutable — only REVERSING entries can offset them. original_entry_id links reversals to originals. approved_by != created_by enforces maker-checker.'",
         "ALTER TABLE journal_entries ADD COLUMN IF NOT EXISTS company_code VARCHAR(20) DEFAULT 'PSP_VN'",
         "ALTER TABLE journal_entries ADD COLUMN IF NOT EXISTS business_area VARCHAR(20) DEFAULT 'PAYMENTS'",
+        "ALTER TABLE journal_entries ADD COLUMN IF NOT EXISTS document_date DATE",
+        "UPDATE journal_entries SET document_date = entry_date WHERE document_date IS NULL",
+        "UPDATE journal_entries SET posting_date = entry_date WHERE posting_date IS NULL",
+        "DROP INDEX IF EXISTS idx_journal_entries_status",
+        "DROP INDEX IF EXISTS idx_journal_entries_entry_date",
+        "DROP INDEX IF EXISTS idx_journal_entries_company_code",
 
         # ── JOURNAL LINES ─────────────────────────────────────────────────────
         """
@@ -162,6 +177,8 @@ def create_all_tables(conn: duckdb.DuckDBPyConnection) -> None:
             currency VARCHAR NOT NULL DEFAULT 'VND',
             exchange_rate DECIMAL(38, 12) NOT NULL DEFAULT 1,
             memo VARCHAR,
+            source_document_type VARCHAR,
+            source_document_id UUID,
             CHECK (debit >= 0),
             CHECK (credit >= 0),
             CHECK (NOT (debit > 0 AND credit > 0)),
@@ -210,7 +227,7 @@ def create_all_tables(conn: duckdb.DuckDBPyConnection) -> None:
             id UUID PRIMARY KEY DEFAULT uuid(),
             entity_type VARCHAR NOT NULL,
             entity_id UUID NOT NULL,
-            action VARCHAR NOT NULL CHECK (action IN ('CREATE', 'UPDATE', 'DELETE', 'APPROVE', 'REJECT', 'REVERSE', 'LOCK', 'UNLOCK', 'REOPEN')),
+            action VARCHAR NOT NULL CHECK (action IN ('CREATE', 'UPDATE', 'DELETE', 'APPROVE', 'REJECT', 'REVERSE', 'LOCK', 'UNLOCK', 'REOPEN', 'SKIP', 'REVIEW_APPROVE', 'REVIEW_REJECT')),
             performed_by VARCHAR NOT NULL,
             performed_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
             field_name VARCHAR,
@@ -344,6 +361,9 @@ def create_all_tables(conn: duckdb.DuckDBPyConnection) -> None:
         )
         """,
         "COMMENT ON TABLE reconciliation_results IS 'Stores result per statement-line. recon_group_id links many-to-one or one-to-many batches.'",
+        "ALTER TABLE reconciliation_results ADD COLUMN IF NOT EXISTS match_reason VARCHAR",
+        "ALTER TABLE reconciliation_results ADD COLUMN IF NOT EXISTS confidence DOUBLE DEFAULT 0",
+        "ALTER TABLE reconciliation_results ADD COLUMN IF NOT EXISTS adjustment_journal_entry_id UUID",
 
         # ── RECONCILIATION GROUP (many-to-one / one-to-many) ─────────────────
         """
@@ -487,14 +507,14 @@ def create_all_tables(conn: duckdb.DuckDBPyConnection) -> None:
         """
         CREATE TABLE IF NOT EXISTS fx_revaluation_runs (
             id UUID PRIMARY KEY DEFAULT uuid(),
+            period_name VARCHAR NOT NULL,
             run_date DATE NOT NULL,
-            fiscal_period_id UUID NOT NULL,
-            currency VARCHAR NOT NULL,
-            rate_used DECIMAL(38, 12) NOT NULL,
-            unrealized_gain_loss DECIMAL(38, 6) NOT NULL DEFAULT 0,
+            total_gain_vnd DECIMAL(38, 6) NOT NULL DEFAULT 0,
+            total_loss_vnd DECIMAL(38, 6) NOT NULL DEFAULT 0,
+            net_pnl_vnd DECIMAL(38, 6) NOT NULL DEFAULT 0,
             journal_entry_id UUID,
-            status VARCHAR NOT NULL DEFAULT 'COMPLETED' CHECK (status IN ('COMPLETED', 'FAILED')),
-            run_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+            run_by VARCHAR NOT NULL DEFAULT 'system',
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
         )
         """,
         """
@@ -606,7 +626,7 @@ def create_all_tables(conn: duckdb.DuckDBPyConnection) -> None:
             description VARCHAR NOT NULL,
             line_items VARCHAR NOT NULL DEFAULT '[]',
             status VARCHAR NOT NULL DEFAULT 'DRAFT'
-                CHECK (status IN ('DRAFT', 'SENT', 'PARTIAL', 'PAID', 'OVERDUE', 'VOID')),
+                CHECK (status IN ('DRAFT', 'POSTED', 'SENT', 'PARTIAL', 'PAID', 'OVERDUE', 'CANCELLED', 'VOID')),
             payment_ref VARCHAR,
             paid_at TIMESTAMPTZ,
             created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -626,7 +646,7 @@ def create_all_tables(conn: duckdb.DuckDBPyConnection) -> None:
             bill_ref VARCHAR UNIQUE NOT NULL,
             category VARCHAR NOT NULL,
             status VARCHAR NOT NULL DEFAULT 'PENDING'
-                CHECK (status IN ('PENDING', 'APPROVED', 'PAID', 'VOID')),
+                CHECK (status IN ('DRAFT', 'APPROVED', 'POSTED', 'PARTIAL', 'PAID', 'CANCELLED', 'PENDING', 'VOID')),
             approved_by VARCHAR,
             approved_at TIMESTAMPTZ,
             paid_at TIMESTAMPTZ,
@@ -650,45 +670,47 @@ def create_all_tables(conn: duckdb.DuckDBPyConnection) -> None:
         )
         """,
         "COMMENT ON TABLE attachments IS 'Document evidence attachments for journal entries, reconciliation results, STR reports, and investigations.'",
+        "DROP INDEX IF EXISTS idx_transactions_txn_date",
+        "DROP INDEX IF EXISTS idx_transactions_status",
+        "DROP INDEX IF EXISTS idx_transactions_risk_status",
+        "DROP INDEX IF EXISTS idx_transactions_classification",
+        "DROP INDEX IF EXISTS idx_transactions_created_at",
+        "DROP INDEX IF EXISTS idx_transactions_risk_score",
+        "DROP INDEX IF EXISTS idx_transactions_workflow_status",
+        "DROP INDEX IF EXISTS idx_transactions_channel",
+        "DROP INDEX IF EXISTS idx_transactions_currency",
+        "DROP INDEX IF EXISTS idx_transactions_classification_created_at",
+        "DROP INDEX IF EXISTS idx_transactions_classification_risk_score",
         "DROP INDEX IF EXISTS idx_invoices_due_date",
         "DROP INDEX IF EXISTS idx_invoices_status",
         "DROP INDEX IF EXISTS idx_invoices_customer_id",
         "DROP INDEX IF EXISTS idx_bills_due_date",
         "DROP INDEX IF EXISTS idx_bills_status",
         "DROP INDEX IF EXISTS idx_bills_vendor_account_id",
-        "DROP INDEX IF EXISTS idx_transactions_txn_date",
-        "DROP INDEX IF EXISTS idx_transactions_status",
-        "DROP INDEX IF EXISTS idx_transactions_risk_status",
-        "DROP INDEX IF EXISTS idx_transactions_classification",
         "ALTER TABLE invoices ADD COLUMN IF NOT EXISTS company_code VARCHAR(20) DEFAULT 'PSP_VN'",
         "ALTER TABLE invoices ADD COLUMN IF NOT EXISTS business_area VARCHAR(20) DEFAULT 'PAYMENTS'",
         "ALTER TABLE invoices ADD COLUMN IF NOT EXISTS customer_id VARCHAR(40)",
         "ALTER TABLE bills ADD COLUMN IF NOT EXISTS company_code VARCHAR(20) DEFAULT 'PSP_VN'",
         "ALTER TABLE bills ADD COLUMN IF NOT EXISTS business_area VARCHAR(20) DEFAULT 'PAYMENTS'",
         "ALTER TABLE bills ADD COLUMN IF NOT EXISTS vendor_account_id VARCHAR(40)",
+        "ALTER TABLE bills ADD COLUMN IF NOT EXISTS created_by VARCHAR DEFAULT 'system'",
+        "ALTER TABLE bills ADD COLUMN IF NOT EXISTS paid_by VARCHAR",
         "ALTER TABLE transactions ADD COLUMN IF NOT EXISTS company_code VARCHAR(20) DEFAULT 'PSP_VN'",
         "ALTER TABLE transactions ADD COLUMN IF NOT EXISTS business_area VARCHAR(20) DEFAULT 'PAYMENTS'",
 
         # ── INDEXES ───────────────────────────────────────────────────────────
-        "CREATE INDEX IF NOT EXISTS idx_transactions_txn_date ON transactions (txn_date)",
-        "CREATE INDEX IF NOT EXISTS idx_transactions_status ON transactions (transaction_status)",
-        "CREATE INDEX IF NOT EXISTS idx_transactions_risk_status ON transactions (risk_status)",
-        "CREATE INDEX IF NOT EXISTS idx_transactions_classification ON transactions (classification)",
         "CREATE INDEX IF NOT EXISTS idx_risk_scores_transaction_id ON risk_scores (transaction_id)",
         "CREATE INDEX IF NOT EXISTS idx_bank_statements_matched_status ON bank_statements (matched_status)",
         "CREATE INDEX IF NOT EXISTS idx_bank_statements_file_hash ON bank_statements (file_hash)",
-        "CREATE INDEX IF NOT EXISTS idx_invoices_due_date ON invoices (due_date)",
-        "CREATE INDEX IF NOT EXISTS idx_invoices_status ON invoices (status)",
-        "CREATE INDEX IF NOT EXISTS idx_bills_due_date ON bills (due_date)",
-        "CREATE INDEX IF NOT EXISTS idx_bills_status ON bills (status)",
-        "CREATE INDEX IF NOT EXISTS idx_journal_entries_status ON journal_entries (status)",
-        "CREATE INDEX IF NOT EXISTS idx_journal_entries_entry_date ON journal_entries (entry_date)",
+        "CREATE INDEX IF NOT EXISTS idx_bank_statements_txn_date ON bank_statements (txn_date)",
+        "CREATE INDEX IF NOT EXISTS idx_bank_statements_bank_date ON bank_statements (bank_code, txn_date)",
+        "CREATE INDEX IF NOT EXISTS idx_reconciliation_results_match_created ON reconciliation_results (match_type, created_at)",
+        "CREATE INDEX IF NOT EXISTS idx_reconciliation_results_statement ON reconciliation_results (statement_id)",
+        "CREATE INDEX IF NOT EXISTS idx_reconciliation_results_transaction ON reconciliation_results (transaction_id)",
         "CREATE INDEX IF NOT EXISTS idx_audit_trail_entity ON audit_trail (entity_type, entity_id)",
+        "CREATE INDEX IF NOT EXISTS idx_audit_trail_performed_at ON audit_trail (performed_at)",
         "CREATE INDEX IF NOT EXISTS idx_blacklist_value ON blacklist_entries (value)",
         "CREATE INDEX IF NOT EXISTS idx_fiscal_periods_dates ON fiscal_periods (start_date, end_date)",
-        "CREATE INDEX IF NOT EXISTS idx_journal_entries_company_code ON journal_entries (company_code)",
-        "CREATE INDEX IF NOT EXISTS idx_invoices_customer_id ON invoices (customer_id)",
-        "CREATE INDEX IF NOT EXISTS idx_bills_vendor_account_id ON bills (vendor_account_id)",
         "CREATE INDEX IF NOT EXISTS idx_journal_lines_cost_center ON journal_lines (cost_center_code)",
         "CREATE INDEX IF NOT EXISTS idx_journal_lines_profit_center ON journal_lines (profit_center_code)",
         "CREATE INDEX IF NOT EXISTS idx_fixed_assets_status ON fixed_assets (status)",
@@ -704,6 +726,57 @@ def create_all_tables(conn: duckdb.DuckDBPyConnection) -> None:
             if normalized.startswith("COMMENT ON TABLE") and "Cannot alter entry" in str(exc):
                 continue
             raise
+
+    _ensure_audit_trail_action_constraint(conn)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_audit_trail_entity ON audit_trail (entity_type, entity_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_audit_trail_performed_at ON audit_trail (performed_at)")
+
+
+def _ensure_audit_trail_action_constraint(conn: duckdb.DuckDBPyConnection) -> None:
+    rows = conn.execute(
+        """
+        SELECT constraint_text
+        FROM duckdb_constraints()
+        WHERE table_name = 'audit_trail'
+          AND constraint_type = 'CHECK'
+          AND constraint_text LIKE '%action%'
+        """
+    ).fetchall()
+    if rows and all("REVIEW_APPROVE" in (row[0] or "") and "REVIEW_REJECT" in (row[0] or "") for row in rows):
+        return
+
+    conn.execute(
+        """
+        CREATE TABLE audit_trail__new (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            entity_type VARCHAR NOT NULL,
+            entity_id UUID NOT NULL,
+            action VARCHAR NOT NULL CHECK (action IN ('CREATE', 'UPDATE', 'DELETE', 'APPROVE', 'REJECT', 'REVERSE', 'LOCK', 'UNLOCK', 'REOPEN', 'SKIP', 'REVIEW_APPROVE', 'REVIEW_REJECT')),
+            performed_by VARCHAR NOT NULL,
+            performed_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            field_name VARCHAR,
+            old_value VARCHAR,
+            new_value VARCHAR,
+            reason VARCHAR,
+            ip_address VARCHAR,
+            session_id VARCHAR
+        )
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO audit_trail__new (
+            id, entity_type, entity_id, action, performed_by, performed_at,
+            field_name, old_value, new_value, reason, ip_address, session_id
+        )
+        SELECT
+            id, entity_type, entity_id, action, performed_by, performed_at,
+            field_name, old_value, new_value, reason, ip_address, session_id
+        FROM audit_trail
+        """
+    )
+    conn.execute("DROP TABLE audit_trail")
+    conn.execute("ALTER TABLE audit_trail__new RENAME TO audit_trail")
 
 
 def run_migrations(conn: duckdb.DuckDBPyConnection) -> None:
