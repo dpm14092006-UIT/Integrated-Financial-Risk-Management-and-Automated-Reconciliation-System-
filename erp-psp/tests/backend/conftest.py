@@ -85,8 +85,47 @@ def _remove_pk_constraints(conn):
                 pass
 
 
+# ── Session-cached SQL dump of a fully-seeded DB ──────────────────────────────
+# Each test still gets a fresh in-memory DuckDB (full isolation), but we avoid
+# the cost of running create_all_tables + 16 seed functions per test by
+# capturing the schema+data once per session and replaying via EXPORT/IMPORT.
+
+_SCHEMA_CACHE: dict[str, str] = {}
+
+
+def _build_template_dump(tmp_dir):
+    """Build a fully-seeded DB once, EXPORT it to a directory, return path."""
+    tpl = duckdb.connect(":memory:")
+    create_all_tables(tpl)
+    _remove_pk_constraints(tpl)
+    _seed_base_data(tpl)
+    dump_dir = str(tmp_dir / "seed_template")
+    tpl.execute(f"EXPORT DATABASE '{dump_dir}'")
+    tpl.close()
+    return dump_dir
+
+
+@pytest.fixture(scope="session")
+def _template_dump_dir(tmp_path_factory):
+    """Session-scoped: build the seed template once."""
+    base = tmp_path_factory.mktemp("ptpl")
+    return _build_template_dump(base)
+
+
 @pytest.fixture()
-def conn():
+def conn(_template_dump_dir):
+    """Per-test fresh DB, imported from the cached dump (much faster than re-seeding)."""
+    connection = duckdb.connect(":memory:")
+    try:
+        connection.execute(f"IMPORT DATABASE '{_template_dump_dir}'")
+        yield connection
+    finally:
+        connection.close()
+
+
+# Keep the slow path available for tests that need a custom seed
+@pytest.fixture()
+def conn_slow():
     connection = duckdb.connect(":memory:")
     create_all_tables(connection)
     _remove_pk_constraints(connection)
