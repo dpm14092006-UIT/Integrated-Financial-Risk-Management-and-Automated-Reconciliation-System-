@@ -1,8 +1,11 @@
 """Comprehensive tests for reconciliation_service — bank statement matching."""
 from __future__ import annotations
 
+import hashlib
+import tempfile
 from datetime import date, datetime, timezone
 from decimal import Decimal
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -10,6 +13,7 @@ from fastapi import HTTPException
 
 from app.services.reconciliation_service import (
     build_match_key,
+    ingest_bank_statement,
     list_results,
     resolve_partial,
     run_reconciliation,
@@ -203,3 +207,116 @@ class TestListResults:
         save_result(conn, None, stmt_id, "UNMATCHED", Decimal("0"))
         results = list_results(conn)
         assert len(results) >= 1
+
+
+def _write_vcb_csv(tmp_path: Path, rows: list[dict]) -> Path:
+    """Write a VCB-format CSV for ingest testing."""
+    p = tmp_path / f"vcb_test_{uuid4().hex[:6]}.csv"
+    lines = ["Ngày GD,Số tiền,Mô tả,Số CT"]
+    for r in rows:
+        lines.append(f"{r['date']},{r['amount']},{r['desc']},{r.get('ref', 'REF-001')}")
+    p.write_text("\n".join(lines), encoding="utf-8")
+    return p
+
+
+class TestIngestBankStatement:
+    def test_imports_valid_vcb_file(self, conn, tmp_path):
+        csv_file = _write_vcb_csv(tmp_path, [
+            {"date": "15/05/2026", "amount": "50000000", "desc": "Test payment IN", "ref": "VCB-INGEST-001"},
+            {"date": "15/05/2026", "amount": "30000000", "desc": "Fee deduction", "ref": "VCB-INGEST-002"},
+        ])
+        result = ingest_bank_statement(conn, str(csv_file), "VCB", imported_by="ops@psp.vn")
+        assert result.rows_imported == 2
+        assert result.rows_skipped == 0
+        assert result.bank_code == "VCB"
+
+    def test_creates_bank_statement_rows(self, conn, tmp_path):
+        csv_file = _write_vcb_csv(tmp_path, [
+            {"date": "15/05/2026", "amount": "20000000", "desc": "IMPORT TEST ROW", "ref": "STMT-ROW-01"},
+        ])
+        before = conn.execute("SELECT COUNT(*) FROM bank_statements").fetchone()[0]
+        ingest_bank_statement(conn, str(csv_file), "VCB", imported_by="ops@psp.vn")
+        after = conn.execute("SELECT COUNT(*) FROM bank_statements").fetchone()[0]
+        assert after > before
+
+    def test_duplicate_file_import_raises(self, conn, tmp_path):
+        csv_file = _write_vcb_csv(tmp_path, [
+            {"date": "15/05/2026", "amount": "10000000", "desc": "Dup file test", "ref": "DUP-001"},
+        ])
+        ingest_bank_statement(conn, str(csv_file), "VCB", imported_by="ops@psp.vn")
+        with pytest.raises(HTTPException) as exc_info:
+            ingest_bank_statement(conn, str(csv_file), "VCB", imported_by="ops2@psp.vn")
+        assert exc_info.value.status_code == 409
+
+    def test_skips_rows_with_missing_amount(self, conn, tmp_path):
+        p = tmp_path / "vcb_skip_test.csv"
+        p.write_text(
+            "Ngày GD,Số tiền,Mô tả,Số CT\n"
+            "15/05/2026,,Missing amount row,SKIP-001\n"
+            "15/05/2026,5000000,Valid row,SKIP-002\n",
+            encoding="utf-8",
+        )
+        result = ingest_bank_statement(conn, str(p), "VCB", imported_by="ops@psp.vn")
+        assert result.rows_imported == 1
+        assert result.rows_skipped == 1
+
+    def test_logs_import_in_statement_imports(self, conn, tmp_path):
+        csv_file = _write_vcb_csv(tmp_path, [
+            {"date": "15/05/2026", "amount": "40000000", "desc": "Log test", "ref": "LOG-001"},
+        ])
+        ingest_bank_statement(conn, str(csv_file), "VCB", imported_by="audit_test@psp.vn")
+        log_count = conn.execute(
+            "SELECT COUNT(*) FROM statement_imports WHERE imported_by = 'audit_test@psp.vn'"
+        ).fetchone()[0]
+        assert log_count >= 1
+
+    def test_file_not_found_raises(self, conn):
+        with pytest.raises(HTTPException) as exc_info:
+            ingest_bank_statement(conn, "/nonexistent/path/file.csv", "VCB")
+        assert exc_info.value.status_code == 404
+
+    def test_skips_duplicate_rows_from_previous_import(self, conn, tmp_path):
+        # Import a row once via file A, then import the same row via file B — second should be skipped
+        file_a = tmp_path / "vcb_first_import.csv"
+        file_a.write_text(
+            "Ngày GD,Số tiền,Mô tả,Số CT\n"
+            "15/05/2026,5000000,Duplicate row test,DUP-XFILE-001\n",
+            encoding="utf-8",
+        )
+        file_b = tmp_path / "vcb_second_import.csv"
+        file_b.write_text(
+            "Ngày GD,Số tiền,Mô tả,Số CT\n"
+            "15/05/2026,5000000,Duplicate row test,DUP-XFILE-001\n"
+            "15/05/2026,9999999,Different row,DUP-XFILE-002\n",
+            encoding="utf-8",
+        )
+        result_a = ingest_bank_statement(conn, str(file_a), "VCB", imported_by="ops@psp.vn")
+        assert result_a.rows_imported == 1
+        result_b = ingest_bank_statement(conn, str(file_b), "VCB", imported_by="ops@psp.vn")
+        # Row with DUP-XFILE-001 already exists → skipped; DUP-XFILE-002 is new → imported
+        assert result_b.rows_imported == 1
+        assert result_b.rows_skipped == 1
+
+    def test_imported_rows_have_pending_status(self, conn, tmp_path):
+        csv_file = _write_vcb_csv(tmp_path, [
+            {"date": "15/05/2026", "amount": "7000000", "desc": "Status check row", "ref": "ST-CHECK-001"},
+        ])
+        ingest_bank_statement(conn, str(csv_file), "VCB", imported_by="ops@psp.vn")
+        rows = conn.execute(
+            "SELECT matched_status FROM bank_statements WHERE description = 'Status check row'"
+        ).fetchall()
+        assert all(r[0] == "PENDING" for r in rows)
+
+    def test_after_ingest_rows_available_for_reconciliation(self, conn, tmp_path):
+        amount = Decimal("88000000")
+        csv_file = _write_vcb_csv(tmp_path, [
+            {"date": "15/05/2026", "amount": str(amount), "desc": "Recon after ingest", "ref": "RI-001"},
+        ])
+        ingest_bank_statement(conn, str(csv_file), "VCB", imported_by="ops@psp.vn")
+        create_transaction(
+            conn, txn_ref="RI-TXN-001",
+            amount=amount,
+            txn_date=datetime(2026, 5, 15, 10, 0, tzinfo=timezone.utc),
+        )
+        summary = run_reconciliation(conn, date(2026, 5, 15), date(2026, 5, 15), "VCB")
+        assert summary.matched >= 1

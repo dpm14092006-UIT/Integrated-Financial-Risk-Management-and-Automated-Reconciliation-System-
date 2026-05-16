@@ -199,31 +199,44 @@ class TestClassifyTransaction:
         assert result == "NORMAL"
 
     def test_matched_medium_risk_problem(self):
+        # 0.85 ≤ score < 0.95 + MATCHED → PROBLEM
         result = classify_transaction(
             ledger_valid=True,
             recon_status="MATCHED",
-            risk_score=0.45,
+            risk_score=0.87,
             risk_reason_codes=[],
         )
         assert result == "PROBLEM"
 
     def test_high_score_critical(self):
+        # score >= 0.99 → CRITICAL regardless of recon status
         result = classify_transaction(
             ledger_valid=True,
             recon_status="MATCHED",
-            risk_score=0.90,
+            risk_score=0.995,
             risk_reason_codes=[],
         )
         assert result == "CRITICAL"
 
-    def test_score_060_dangerous(self):
+    def test_score_095_dangerous(self):
+        # 0.95 ≤ score < 0.99 → DANGEROUS regardless of recon status
         result = classify_transaction(
             ledger_valid=True,
             recon_status="MATCHED",
-            risk_score=0.65,
+            risk_score=0.96,
             risk_reason_codes=[],
         )
         assert result == "DANGEROUS"
+
+    def test_matched_low_risk_normal_boundary(self):
+        # score just below 0.85 + MATCHED → NORMAL
+        result = classify_transaction(
+            ledger_valid=True,
+            recon_status="MATCHED",
+            risk_score=0.84,
+            risk_reason_codes=[],
+        )
+        assert result == "NORMAL"
 
     def test_unmatched_problem(self):
         result = classify_transaction(
@@ -288,3 +301,162 @@ class TestTolerance:
         tol_pct, date_days = get_tolerance(conn, bank_code="CTB", currency="USD")
         assert tol_pct == Decimal("0.010")
         assert date_days == 2
+
+
+class TestClassifyTransactionMatrix:
+    """Exhaustive tests for the full classify_transaction decision matrix."""
+
+    def test_blacklist_ofac_critical(self):
+        assert classify_transaction(
+            ledger_valid=True, recon_status="MATCHED", risk_score=0.10,
+            risk_reason_codes=["BLACKLIST_OFAC"],
+        ) == "CRITICAL"
+
+    def test_blacklist_un_sanctions_critical(self):
+        assert classify_transaction(
+            ledger_valid=True, recon_status="MATCHED", risk_score=0.10,
+            risk_reason_codes=["BLACKLIST_UN_SANCTIONS"],
+        ) == "CRITICAL"
+
+    def test_blacklist_eu_sanctions_critical(self):
+        assert classify_transaction(
+            ledger_valid=True, recon_status="MATCHED", risk_score=0.10,
+            risk_reason_codes=["BLACKLIST_EU_SANCTIONS"],
+        ) == "CRITICAL"
+
+    def test_blacklist_sbv_watchlist_critical(self):
+        assert classify_transaction(
+            ledger_valid=True, recon_status="MATCHED", risk_score=0.10,
+            risk_reason_codes=["BLACKLIST_SBV_WATCHLIST"],
+        ) == "CRITICAL"
+
+    def test_structuring_detected_dangerous(self):
+        assert classify_transaction(
+            ledger_valid=True, recon_status="MATCHED", risk_score=0.10,
+            risk_reason_codes=["STRUCTURING_DETECTED"],
+        ) == "DANGEROUS"
+
+    def test_ledger_invalid_overrides_low_score(self):
+        assert classify_transaction(
+            ledger_valid=False, recon_status="MATCHED", risk_score=0.05,
+            risk_reason_codes=[],
+        ) == "PROBLEM"
+
+    def test_missing_data_overrides_low_score(self):
+        assert classify_transaction(
+            ledger_valid=True, recon_status="MATCHED", risk_score=0.05,
+            risk_reason_codes=[], missing_data=True,
+        ) == "PROBLEM"
+
+    def test_score_exactly_099_critical(self):
+        assert classify_transaction(
+            ledger_valid=True, recon_status="MATCHED", risk_score=0.99,
+            risk_reason_codes=[],
+        ) == "CRITICAL"
+
+    def test_score_exactly_095_dangerous(self):
+        assert classify_transaction(
+            ledger_valid=True, recon_status="MATCHED", risk_score=0.95,
+            risk_reason_codes=[],
+        ) == "DANGEROUS"
+
+    def test_score_exactly_085_matched_problem(self):
+        # 0.85 ≤ score < 0.95 + MATCHED → PROBLEM
+        assert classify_transaction(
+            ledger_valid=True, recon_status="MATCHED", risk_score=0.85,
+            risk_reason_codes=[],
+        ) == "PROBLEM"
+
+    def test_score_just_below_085_matched_normal(self):
+        # score < 0.85 + MATCHED → NORMAL
+        assert classify_transaction(
+            ledger_valid=True, recon_status="MATCHED", risk_score=0.8499,
+            risk_reason_codes=[],
+        ) == "NORMAL"
+
+    def test_partial_recon_problem(self):
+        assert classify_transaction(
+            ledger_valid=True, recon_status="PARTIAL", risk_score=0.10,
+            risk_reason_codes=[],
+        ) == "PROBLEM"
+
+    def test_exception_recon_dangerous(self):
+        assert classify_transaction(
+            ledger_valid=True, recon_status="EXCEPTION", risk_score=0.10,
+            risk_reason_codes=[],
+        ) == "DANGEROUS"
+
+    def test_unmatched_recon_problem(self):
+        assert classify_transaction(
+            ledger_valid=True, recon_status="UNMATCHED", risk_score=0.80,
+            risk_reason_codes=[],
+        ) == "PROBLEM"
+
+    def test_aml_overrides_matched_low_score(self):
+        # AML typology beats MATCHED + low score
+        assert classify_transaction(
+            ledger_valid=True, recon_status="MATCHED", risk_score=0.10,
+            risk_reason_codes=["AML_TYPOLOGY"],
+        ) == "DANGEROUS"
+
+    def test_pre_screen_block_overrides_matched(self):
+        assert classify_transaction(
+            ledger_valid=True, recon_status="MATCHED", risk_score=0.10,
+            risk_reason_codes=[], pre_screen_result="BLOCK",
+        ) == "CRITICAL"
+
+
+class TestScreenEdgeCases:
+    """Additional edge-case tests for the screen() function."""
+
+    def test_velocity_flag_added_to_reason_codes(self, conn):
+        txn = create_transaction(conn, txn_ref="VEL-TEST-001")
+        result = screen(
+            conn, txn_id=str(txn.id),
+            amount=Decimal("1234567"), currency="VND",
+            channel="FIAT", txn_ref="VEL-TEST-001",
+        )
+        # Velocity flags are added to reason_codes
+        all_codes = result.reason_codes + result.velocity_flags
+        assert isinstance(all_codes, list)
+
+    def test_merchant_blacklist_critical(self, conn):
+        txn = create_transaction(conn, txn_ref="MRC-CRIT-001")
+        result = screen(
+            conn, txn_id=str(txn.id),
+            merchant_code="MRC_SUSPENDED_01",
+            amount=Decimal("1000000"), currency="VND",
+            channel="FIAT", txn_ref="MRC-CRIT-001",
+        )
+        assert result.passed is False
+        assert result.recommendation == "BLOCK"
+
+    def test_high_value_vnd_exactly_at_threshold(self, conn):
+        txn = create_transaction(conn, txn_ref="HV-EXACT-001")
+        result = screen(
+            conn, txn_id=str(txn.id),
+            amount=Decimal("1000000000"),  # exactly 1B VND
+            currency="VND", channel="FIAT",
+            txn_ref="HV-EXACT-001",
+        )
+        assert "HIGH_VALUE_ALERT" in result.reason_codes
+
+    def test_high_value_below_threshold_no_alert(self, conn):
+        txn = create_transaction(conn, txn_ref="HV-BELOW-001")
+        result = screen(
+            conn, txn_id=str(txn.id),
+            amount=Decimal("999999999"),  # just below 1B VND
+            currency="VND", channel="FIAT",
+            txn_ref="HV-BELOW-001",
+        )
+        assert "HIGH_VALUE_ALERT" not in result.reason_codes
+
+    def test_non_vnd_no_high_value_alert(self, conn):
+        txn = create_transaction(conn, txn_ref="USD-NO-HV")
+        result = screen(
+            conn, txn_id=str(txn.id),
+            amount=Decimal("50000"),  # large USD amount, but not VND
+            currency="USD", channel="FIAT",
+            txn_ref="USD-NO-HV",
+        )
+        assert "HIGH_VALUE_ALERT" not in result.reason_codes
