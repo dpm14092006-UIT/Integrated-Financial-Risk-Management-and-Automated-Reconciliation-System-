@@ -103,7 +103,69 @@ def get_trail(
     ).fetchall()
     return [
         {
-            "id": r[0], "entity_type": r[1], "entity_id": r[2],
+            "id": str(r[0]) if r[0] is not None else None,
+            "entity_type": r[1],
+            "entity_id": str(r[2]) if r[2] is not None else None,
+            "action": r[3], "performed_by": r[4], "performed_at": r[5],
+            "field_name": r[6], "old_value": r[7], "new_value": r[8],
+            "reason": r[9], "ip_address": r[10],
+        }
+        for r in rows
+    ]
+
+
+def search_trail(
+    conn: duckdb.DuckDBPyConnection,
+    *,
+    entity_type: str | None = None,
+    entity_id: str | None = None,
+    performed_by: str | None = None,
+    action: str | None = None,
+    from_date: str | None = None,
+    to_date: str | None = None,
+    limit: int = 200,
+) -> list[dict]:
+    clauses: list[str] = []
+    params: list[Any] = []
+    if entity_type:
+        clauses.append("entity_type = ?")
+        params.append(entity_type)
+    if entity_id:
+        clauses.append("entity_id = ?")
+        params.append(entity_id)
+    if performed_by:
+        clauses.append("performed_by = ?")
+        params.append(performed_by)
+    if action:
+        clauses.append("action = ?")
+        params.append(action.upper())
+    if from_date:
+        clauses.append("performed_at >= CAST(? AS TIMESTAMPTZ)")
+        params.append(from_date)
+    if to_date:
+        clauses.append("performed_at <= CAST(? AS TIMESTAMPTZ)")
+        params.append(to_date)
+
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    rows = conn.execute(
+        f"""
+        SELECT
+            id, entity_type, entity_id, action,
+            performed_by, performed_at,
+            field_name, old_value, new_value,
+            reason, ip_address
+        FROM audit_trail
+        {where}
+        ORDER BY performed_at DESC
+        LIMIT ?
+        """,
+        [*params, limit],
+    ).fetchall()
+    return [
+        {
+            "id": str(r[0]) if r[0] is not None else None,
+            "entity_type": r[1],
+            "entity_id": str(r[2]) if r[2] is not None else None,
             "action": r[3], "performed_by": r[4], "performed_at": r[5],
             "field_name": r[6], "old_value": r[7], "new_value": r[8],
             "reason": r[9], "ip_address": r[10],
