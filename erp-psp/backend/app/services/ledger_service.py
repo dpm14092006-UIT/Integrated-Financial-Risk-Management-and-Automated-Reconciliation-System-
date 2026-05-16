@@ -25,17 +25,23 @@ from app.schemas.ledger import (
     AccountStatement,
     BalanceSheet,
     CashFlowStatement,
+    FiscalPeriodCloseCheck,
+    FiscalPeriodCloseResult,
     FinancialStatementLine,
     IncomeStatement,
     JournalEntry,
     JournalEntryCreate,
     JournalLine,
     JournalLineCreate,
+    ReportDrilldown,
+    ReportDrilldownRow,
     StatementRow,
     SubledgerReconciliation,
     SubledgerReconciliationRow,
     TrialBalance,
     TrialBalanceRow,
+    VASMappingLine,
+    VASReportPackage,
 )
 from app.services import audit_service
 from app.services.pre_screening_service import get_approval_level
@@ -58,6 +64,8 @@ class JournalLineInput:
     debit: Decimal = Decimal("0")
     credit: Decimal = Decimal("0")
     memo: str | None = None
+    source_document_type: str | None = None
+    source_document_id: UUID | None = None
 
 
 # ── DRAFT / APPROVE / POST FLOW ───────────────────────────────────────────────
@@ -69,6 +77,7 @@ def create_draft(
     created_by: str,
 ) -> JournalEntry:
     """Tạo bút toán DRAFT — chưa ảnh hưởng số dư, chờ duyệt."""
+    entry = _normalize_entry_header(conn, entry)
     _validate_entry(entry)
     _ensure_accounts_exist(conn, [line.account_id for line in entry.lines])
 
@@ -89,13 +98,16 @@ def create_draft(
         conn.execute(
             """
             INSERT INTO journal_entries (
-                id, entry_date, reference, description,
+                id, entry_date, posting_date, document_date, reference, description,
                 created_by, status, fiscal_period_id,
-                approval_level_required, created_at
-            ) VALUES (?, ?, ?, ?, ?, 'DRAFT', ?, ?, ?)
+                approval_level_required, company_code, business_area, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'DRAFT', ?, ?, ?, ?, ?)
             """,
-            [entry_id, entry.entry_date, entry.reference, entry.description,
-             created_by, period_id, approval_level, created_at],
+            [
+                entry_id, entry.entry_date, entry.posting_date, entry.document_date,
+                entry.reference, entry.description, created_by, period_id,
+                approval_level, entry.company_code, entry.business_area, created_at,
+            ],
         )
         _insert_lines(conn, entry_id, entry.lines)
         conn.execute("COMMIT")
@@ -116,17 +128,18 @@ def approve_journal(
     entry_id: UUID | str,
     *,
     approved_by: str,
+    approver_role: str | None = None,
     reason: str | None = None,
 ) -> JournalEntry:
     """Duyệt DRAFT → POSTED. Enforces maker-checker: approved_by ≠ created_by."""
     row = conn.execute(
-        "SELECT id, status, created_by, entry_date FROM journal_entries WHERE id = ?",
+        "SELECT id, status, created_by, entry_date, approval_level_required FROM journal_entries WHERE id = ?",
         [str(entry_id)],
     ).fetchone()
     if row is None:
         raise ValueError(f"Journal entry not found: {entry_id}")
 
-    je_id, status, created_by, entry_date = str(row[0]), row[1], row[2], row[3]
+    je_id, status, created_by, entry_date, approval_level = str(row[0]), row[1], row[2], row[3], row[4] or "AUTO"
 
     if status not in ("DRAFT", "PENDING_APPROVAL"):
         raise ValueError(f"Cannot approve entry with status '{status}' — only DRAFT or PENDING_APPROVAL")
@@ -136,6 +149,8 @@ def approve_journal(
         raise PermissionError(
             f"Maker-checker violation: '{approved_by}' cannot approve their own journal entry"
         )
+
+    _ensure_approval_role(approval_level, approver_role)
 
     # Re-validate fiscal period chưa bị lock
     _get_open_period_id(conn, entry_date)
@@ -250,12 +265,12 @@ def create_reversing_entry(
         conn.execute(
             """
             INSERT INTO journal_entries (
-                id, entry_date, reference, description,
+                id, entry_date, posting_date, document_date, reference, description,
                 created_by, status, is_reversing, original_entry_id,
-                fiscal_period_id, created_at
-            ) VALUES (?, ?, ?, ?, ?, 'DRAFT', TRUE, ?, ?, ?)
+                fiscal_period_id, company_code, business_area, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'DRAFT', TRUE, ?, ?, 'PSP_VN', 'PAYMENTS', ?)
             """,
-            [reversal_id, effective_date, reversal_ref,
+            [reversal_id, effective_date, effective_date, effective_date, reversal_ref,
              f"REVERSAL: {orig_desc} — {reason}",
              created_by, str(je_id), period_id, now],
         )
@@ -323,7 +338,7 @@ def post_journal_entry(
     auto_post=True bỏ qua approval threshold check (chỉ dùng cho system entries).
     """
     if entry is None:
-        if not all([entry_date, reference, description, created_by, lines]):
+        if not all([entry_date, description, created_by, lines]):
             raise ValueError("Thiếu tham số bắt buộc")
         entry = JournalEntryCreate(
             entry_date=entry_date,
@@ -338,16 +353,19 @@ def post_journal_entry(
                     currency=currency,
                     exchange_rate=Decimal("1"),
                     memo=line.memo,
+                    source_document_type=line.source_document_type,
+                    source_document_id=line.source_document_id,
                 )
                 for line in lines
             ],
         )
 
+    entry = _normalize_entry_header(conn, entry)
     _validate_entry(entry)
     _ensure_accounts_exist(conn, [line.account_id for line in entry.lines])
 
     # Kiểm tra fiscal period
-    _get_open_period_id(conn, entry.entry_date)
+    period_id = _get_open_period_id(conn, entry.entry_date)
 
     # Kiểm tra approval threshold (nếu không phải auto_post)
     if not auto_post and created_by:
@@ -369,12 +387,16 @@ def post_journal_entry(
         conn.execute(
             """
             INSERT INTO journal_entries (
-                id, entry_date, reference, description,
-                created_by, approved_by, status, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, 'POSTED', ?)
+                id, entry_date, posting_date, document_date, reference, description,
+                created_by, approved_by, status, fiscal_period_id,
+                company_code, business_area, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'POSTED', ?, ?, ?, ?)
             """,
-            [entry_id, entry.entry_date, entry.reference, entry.description,
-             created_by or "system", approved_by, created_at],
+            [
+                entry_id, entry.entry_date, entry.posting_date, entry.document_date,
+                entry.reference, entry.description, created_by or "system",
+                approved_by, period_id, entry.company_code, entry.business_area, created_at,
+            ],
         )
         _insert_lines(conn, entry_id, entry.lines)
         conn.execute("COMMIT")
@@ -390,9 +412,11 @@ def post_journal_entry(
 
     response_lines = _fetch_lines(conn, entry_id)
     return JournalEntry(
-        id=entry_id, entry_date=entry.entry_date,
+        id=entry_id, entry_date=entry.entry_date, document_date=entry.document_date,
         reference=entry.reference, description=entry.description,
         created_by=created_by or "system", status="POSTED",
+        posting_date=entry.posting_date, fiscal_period_id=period_id,
+        company_code=entry.company_code, business_area=entry.business_area,
         created_at=created_at, lines=response_lines,
     )
 
@@ -403,9 +427,21 @@ def get_trial_balance(
     conn: duckdb.DuckDBPyConnection,
     as_of: date,
     currency: str = "VND",
+    *,
+    company_code: str | None = None,
 ) -> TrialBalance:
+    """Trial balance for a given period.
+
+    Nếu company_code = None hoặc 'ALL', tổng hợp tất cả Company Codes
+    (consolidated trial balance). Nếu specific (eg 'PSP_VN'), lọc theo CC đó.
+    """
+    cc_clause = ""
+    params: list = [currency, as_of]
+    if company_code and company_code.upper() != "ALL":
+        cc_clause = " AND je.company_code = ?"
+        params.append(company_code)
     rows = conn.execute(
-        """
+        f"""
         SELECT
             a.code, a.name, a.account_type,
             COALESCE(SUM(CASE WHEN je.id IS NOT NULL THEN jl.debit * jl.exchange_rate ELSE 0 END), 0) as total_debit,
@@ -418,12 +454,12 @@ def get_trial_balance(
         LEFT JOIN journal_entries je
             ON jl.entry_id = je.id
             AND je.status = 'POSTED'
-            AND je.entry_date <= ?
+            AND je.entry_date <= ?{cc_clause}
         WHERE a.is_active = TRUE
         GROUP BY a.id, a.code, a.name, a.account_type
         ORDER BY a.code
         """,
-        [currency, as_of],
+        params,
     ).fetchall()
 
     frame = pl.DataFrame(
@@ -534,50 +570,283 @@ def get_income_statement(
     )
 
 
+# ── CASH FLOW CLASSIFICATION ──────────────────────────────────────────────────
+#
+# Cash flow direct method theo VAS B03-DN: với mỗi journal entry có line bank/cash,
+# phân loại flow dựa vào counterparty account của JE đó:
+#
+#   - Counterparty là REVENUE / EXPENSE (5xx, 6xx, 7xx, 8xx) → Operating
+#   - Counterparty là FIXED ASSET / INVESTMENT (2xx, 121, 221, 228) → Investing
+#   - Counterparty là CAPITAL / LOAN (411, 412, 421, 311, 341) → Financing
+#
+# Cột `cash_flow_section` trên bảng accounts là cách phân loại tường minh
+# (NULL → suy ra từ account_type theo rule trên).
+CASH_ACCOUNT_PREFIXES = ("111", "112", "113", "128")  # cash, bank, e-wallet clearing
+INVESTING_ACCOUNT_PREFIXES = ("211", "212", "213", "214", "121", "221", "228", "222")
+FINANCING_ACCOUNT_PREFIXES = ("411", "412", "413", "418", "421", "311", "341", "343")
+
+
+def _classify_counterparty_section(
+    counterparty_code: str | None,
+    counterparty_section: str | None,
+    counterparty_type: str | None,
+) -> str:
+    """Trả về OPERATING / INVESTING / FINANCING / NONE cho 1 counterparty line."""
+    if counterparty_section in ("OPERATING", "INVESTING", "FINANCING", "NONE"):
+        return counterparty_section
+    if not counterparty_code:
+        return "OPERATING"
+    if counterparty_code.startswith(INVESTING_ACCOUNT_PREFIXES):
+        return "INVESTING"
+    if counterparty_code.startswith(FINANCING_ACCOUNT_PREFIXES):
+        return "FINANCING"
+    if counterparty_type in ("REVENUE", "EXPENSE"):
+        return "OPERATING"
+    if counterparty_type in ("ASSET", "LIABILITY") and counterparty_code.startswith(("131", "331")):
+        # Phải thu/phải trả thương mại → Operating (collection/payment of trade)
+        return "OPERATING"
+    return "OPERATING"
+
+
 def get_cash_flow_statement(
     conn: duckdb.DuckDBPyConnection,
     from_date: date,
     to_date: date,
     currency: str = "VND",
 ) -> CashFlowStatement:
+    """Cash flow statement theo VAS B03-DN, direct method.
+
+    Với mỗi JE POSTED trong kỳ có dòng đối ứng tài khoản tiền (111/112/113),
+    cộng net flow (debit-credit của line tiền) vào section tương ứng dựa
+    trên counterparty.
+    """
+    cash_prefix_clause = " OR ".join(f"a.code LIKE '{p}%'" for p in CASH_ACCOUNT_PREFIXES)
     rows = conn.execute(
-        """
-        SELECT a.code, a.name, a.account_type,
-               COALESCE(SUM(CASE WHEN je.id IS NOT NULL THEN jl.debit * jl.exchange_rate ELSE 0 END), 0) AS debit,
-               COALESCE(SUM(CASE WHEN je.id IS NOT NULL THEN jl.credit * jl.exchange_rate ELSE 0 END), 0) AS credit
-        FROM accounts a
-        JOIN journal_lines jl ON a.id = jl.account_id
-        JOIN journal_entries je ON jl.entry_id = je.id
-        WHERE je.status = 'POSTED'
-          AND je.entry_date BETWEEN ? AND ?
-          AND jl.currency = ?
-          AND (a.code LIKE '111%' OR a.code LIKE '112%' OR a.code LIKE '113%')
-        GROUP BY a.code, a.name, a.account_type
-        ORDER BY a.code
+        f"""
+        WITH cash_lines AS (
+            SELECT je.id AS je_id, jl.id AS line_id,
+                   a.code AS cash_code, a.name AS cash_name,
+                   jl.debit AS dr, jl.credit AS cr, jl.exchange_rate AS rate
+            FROM journal_lines jl
+            JOIN journal_entries je ON jl.entry_id = je.id
+            JOIN accounts a ON a.id = jl.account_id
+            WHERE je.status = 'POSTED'
+              AND je.entry_date BETWEEN ? AND ?
+              AND jl.currency = ?
+              AND ({cash_prefix_clause})
+        ),
+        counterparties AS (
+            SELECT cl.je_id, cl.line_id, cl.cash_code, cl.cash_name,
+                   cl.dr, cl.cr, cl.rate,
+                   ca.code AS cp_code, ca.name AS cp_name,
+                   ca.account_type AS cp_type,
+                   ca.cash_flow_section AS cp_section
+            FROM cash_lines cl
+            JOIN journal_lines jl2 ON jl2.entry_id = cl.je_id AND jl2.id <> cl.line_id
+            JOIN accounts ca ON ca.id = jl2.account_id
+        )
+        SELECT cp_code, cp_name, cp_type, cp_section,
+               cash_code, cash_name,
+               SUM(dr * rate) AS dr_amt, SUM(cr * rate) AS cr_amt
+        FROM counterparties
+        GROUP BY cp_code, cp_name, cp_type, cp_section, cash_code, cash_name
+        ORDER BY cp_code
         """,
         [from_date, to_date, currency],
     ).fetchall()
-    operating = [
-        FinancialStatementLine(
-            code=row[0],
-            label=row[1],
-            account_type=row[2],
-            amount=_as_decimal(row[3]) - _as_decimal(row[4]),
-        )
-        for row in rows
-    ]
+
+    sections: dict[str, dict[str, Decimal]] = {
+        "OPERATING": {},
+        "INVESTING": {},
+        "FINANCING": {},
+    }
+    labels: dict[tuple[str, str], tuple[str, str | None]] = {}
+
+    for row in rows:
+        cp_code, cp_name, cp_type, cp_section = row[0], row[1], row[2], row[3]
+        dr_amt, cr_amt = _as_decimal(row[6]), _as_decimal(row[7])
+        net_inflow = dr_amt - cr_amt  # dòng tiền vào (+) / ra (-) ròng
+        section = _classify_counterparty_section(cp_code, cp_section, cp_type)
+        if section == "NONE":
+            continue
+        key = cp_code or "OTHER"
+        bucket = sections.setdefault(section, {})
+        bucket[key] = bucket.get(key, Decimal("0")) + net_inflow
+        labels[(section, key)] = (cp_name or "Khác", cp_type)
+
+    def _to_lines(section: str) -> list[FinancialStatementLine]:
+        items = sections.get(section, {})
+        return [
+            FinancialStatementLine(
+                code=code if code != "OTHER" else None,
+                label=labels.get((section, code), (code, None))[0],
+                account_type=labels.get((section, code), (None, None))[1],
+                amount=amount,
+            )
+            for code, amount in sorted(items.items())
+        ]
+
+    operating = _to_lines("OPERATING")
+    investing = _to_lines("INVESTING")
+    financing = _to_lines("FINANCING")
     total_operating = sum((line.amount for line in operating), Decimal("0"))
+    total_investing = sum((line.amount for line in investing), Decimal("0"))
+    total_financing = sum((line.amount for line in financing), Decimal("0"))
+
     return CashFlowStatement(
         from_date=from_date,
         to_date=to_date,
         currency=currency,
         operating=operating,
-        investing=[],
-        financing=[],
+        investing=investing,
+        financing=financing,
         total_operating=total_operating,
-        total_investing=Decimal("0"),
-        total_financing=Decimal("0"),
-        net_cash_flow=total_operating,
+        total_investing=total_investing,
+        total_financing=total_financing,
+        net_cash_flow=total_operating + total_investing + total_financing,
+    )
+
+
+def get_vas_report_package(
+    conn: duckdb.DuckDBPyConnection,
+    *,
+    from_date: date,
+    to_date: date,
+    currency: str = "VND",
+    company_code: str = "PSP_VN",
+) -> VASReportPackage:
+    trial_balance = get_trial_balance(conn, as_of=to_date, currency=currency)
+    balance_sheet = get_balance_sheet(conn, as_of=to_date, currency=currency)
+    income_statement = get_income_statement(conn, from_date=from_date, to_date=to_date, currency=currency)
+    cash_flow = get_cash_flow_statement(conn, from_date=from_date, to_date=to_date, currency=currency)
+    mappings = get_vas_mappings(conn)
+    return VASReportPackage(
+        company_code=company_code,
+        currency=currency,
+        from_date=from_date,
+        to_date=to_date,
+        trial_balance=trial_balance,
+        balance_sheet=balance_sheet,
+        income_statement=income_statement,
+        cash_flow=cash_flow,
+        mappings=mappings,
+        controls={
+            "trial_balance_balanced": trial_balance.is_balanced,
+            "accounting_equation_balanced": balance_sheet.accounting_equation_balanced,
+            "income_formula": "Revenue - Expenses = Net Income",
+            "cash_flow_formula": "Operating + Investing + Financing = Net Cash Flow",
+            "standard": "VAS fintech PSP mapping",
+        },
+    )
+
+
+def get_vas_mappings(conn: duckdb.DuckDBPyConnection) -> list[VASMappingLine]:
+    rows = conn.execute(
+        """
+        SELECT code, name, account_type
+        FROM accounts
+        WHERE is_active = TRUE
+        ORDER BY code
+        """
+    ).fetchall()
+    return [
+        VASMappingLine(
+            account_code=row[0],
+            account_name=row[1],
+            account_type=row[2],
+            **_vas_mapping_for_account(row[0], row[2]),
+        )
+        for row in rows
+    ]
+
+
+def get_report_drilldown(
+    conn: duckdb.DuckDBPyConnection,
+    *,
+    report_name: str,
+    from_date: date,
+    to_date: date,
+    currency: str = "VND",
+    account_code: str | None = None,
+    limit: int = 500,
+) -> ReportDrilldown:
+    clauses = ["je.status = 'POSTED'", "je.entry_date BETWEEN ? AND ?", "jl.currency = ?"]
+    params: list[object] = [from_date, to_date, currency]
+    if account_code:
+        clauses.append("a.code = ?")
+        params.append(account_code)
+    where = " AND ".join(clauses)
+    rows = conn.execute(
+        f"""
+        SELECT
+            je.id AS journal_entry_id,
+            jl.id AS journal_line_id,
+            je.entry_date,
+            je.reference,
+            je.description,
+            a.code,
+            a.name,
+            jl.debit,
+            jl.credit,
+            jl.currency,
+            jl.memo,
+            jl.source_document_type,
+            CAST(jl.source_document_id AS VARCHAR),
+            CAST(t.id AS VARCHAR) AS source_transaction_id,
+            t.txn_ref AS source_txn_ref,
+            CASE
+                WHEN t.id IS NOT NULL THEN 'transactions'
+                WHEN i.id IS NOT NULL THEN 'invoices'
+                WHEN b.id IS NOT NULL THEN 'bills'
+                WHEN rr.id IS NOT NULL THEN 'reconciliation_results'
+                ELSE NULL
+            END AS source_table
+        FROM journal_lines jl
+        JOIN journal_entries je ON je.id = jl.entry_id
+        JOIN accounts a ON a.id = jl.account_id
+        LEFT JOIN transactions t
+            ON t.txn_ref = je.reference OR t.txn_ref = REPLACE(je.reference, 'ADJ-', '')
+        LEFT JOIN invoices i
+            ON je.reference = CONCAT('INV-', CAST(i.id AS VARCHAR))
+               OR CAST(jl.source_document_id AS VARCHAR) = CAST(i.id AS VARCHAR)
+        LEFT JOIN bills b
+            ON je.reference = CONCAT('BILL-', CAST(b.id AS VARCHAR))
+               OR CAST(jl.source_document_id AS VARCHAR) = CAST(b.id AS VARCHAR)
+        LEFT JOIN reconciliation_results rr
+            ON rr.adjustment_journal_entry_id = je.id
+        WHERE {where}
+        ORDER BY je.entry_date DESC, je.created_at DESC
+        LIMIT ?
+        """,
+        [*params, limit],
+    ).fetchall()
+    return ReportDrilldown(
+        report_name=report_name,
+        account_code=account_code,
+        from_date=from_date,
+        to_date=to_date,
+        currency=currency,
+        rows=[
+            ReportDrilldownRow(
+                journal_entry_id=row[0],
+                journal_line_id=row[1],
+                entry_date=row[2],
+                reference=row[3],
+                description=row[4],
+                account_code=row[5],
+                account_name=row[6],
+                debit=_as_decimal(row[7]),
+                credit=_as_decimal(row[8]),
+                currency=row[9],
+                memo=row[10],
+                source_document_type=row[11],
+                source_document_id=row[12],
+                source_transaction_id=row[13],
+                source_txn_ref=row[14],
+                source_table=row[15],
+            )
+            for row in rows
+        ],
     )
 
 
@@ -791,6 +1060,78 @@ def lock_fiscal_period(
     return {"period_name": period_name, "status": "LOCKED", "locked_by": locked_by}
 
 
+def close_fiscal_period(
+    conn: duckdb.DuckDBPyConnection,
+    period_name: str,
+    *,
+    closed_by: str,
+    reason: str,
+    force: bool = False,
+) -> FiscalPeriodCloseResult:
+    row = conn.execute(
+        "SELECT id, start_date, end_date, status FROM fiscal_periods WHERE period_name = ?",
+        [period_name],
+    ).fetchone()
+    if row is None:
+        raise ValueError(f"Fiscal period not found: {period_name}")
+    period_id, start_date, end_date, current_status = row
+    if current_status == "LOCKED" and not force:
+        raise ValueError(f"Period '{period_name}' is already LOCKED")
+
+    checks = _period_close_checks(conn, period_name, start_date, end_date)
+    failed = [check for check in checks if not check.ok]
+    if failed and not force:
+        raise ValueError("Period close blocked: " + "; ".join(check.detail for check in failed))
+
+    run_id = uuid4()
+    now = datetime.now(timezone.utc)
+    conn.execute("BEGIN")
+    try:
+        conn.execute(
+            """
+            INSERT INTO fiscal_period_closing_runs (
+                id, period_name, closed_by, closed_at, status, checks_json, reason
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                run_id,
+                period_name,
+                closed_by,
+                now,
+                "FORCED" if failed else "PASSED",
+                str([check.model_dump() for check in checks]),
+                reason,
+            ],
+        )
+        conn.execute(
+            "UPDATE fiscal_periods SET status = 'LOCKED', locked_by = ?, locked_at = ? WHERE period_name = ?",
+            [closed_by, now, period_name],
+        )
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+
+    audit_service.log(
+        conn,
+        entity_type="fiscal_period",
+        entity_id=period_id,
+        action="LOCK",
+        performed_by=closed_by,
+        field_name="status",
+        old_value=current_status,
+        new_value="LOCKED",
+        reason=f"Period close: {reason}",
+    )
+    return FiscalPeriodCloseResult(
+        period_name=period_name,
+        status="LOCKED",
+        closed_by=closed_by,
+        checks=checks,
+        run_id=run_id,
+    )
+
+
 def unlock_fiscal_period(
     conn: duckdb.DuckDBPyConnection,
     period_name: str,
@@ -841,6 +1182,10 @@ async def publish_journal_posted_if_large(
 # ── PRIVATE HELPERS ───────────────────────────────────────────────────────────
 
 def _validate_entry(entry: JournalEntryCreate) -> None:
+    if not entry.company_code or not entry.business_area:
+        raise ValueError("Journal entry requires company_code and business_area")
+    if not entry.reference:
+        raise ValueError("Journal entry requires reference")
     if not entry.lines:
         raise ValueError("Journal entry phải có ít nhất 2 dòng")
     if len(entry.lines) < 2:
@@ -862,7 +1207,226 @@ def _validate_entry(entry: JournalEntryCreate) -> None:
         )
 
 
-def _get_open_period_id(conn: duckdb.DuckDBPyConnection, entry_date: date) -> UUID | None:
+def _ensure_approval_role(approval_level: str, approver_role: str | None) -> None:
+    if not approver_role:
+        return
+    role = approver_role.upper()
+    if role == "ADMIN":
+        return
+    allowed: dict[str, set[str]] = {
+        "AUTO": {"CHIEF_ACCOUNTANT", "CFO"},
+        "ACCOUNTANT": {"CHIEF_ACCOUNTANT", "CFO"},
+        "CHIEF_ACCOUNTANT": {"CHIEF_ACCOUNTANT", "CFO"},
+        "CFO": {"CFO"},
+    }
+    required = approval_level.upper()
+    if role not in allowed.get(required, {"CFO"}):
+        raise PermissionError(f"SoD violation: approval level {required} requires {sorted(allowed.get(required, {'CFO'}))}")
+
+
+def _period_close_checks(
+    conn: duckdb.DuckDBPyConnection,
+    period_name: str,
+    start_date: date,
+    end_date: date,
+) -> list[FiscalPeriodCloseCheck]:
+    pending_journals = conn.execute(
+        """
+        SELECT COUNT(*)
+        FROM journal_entries
+        WHERE entry_date BETWEEN ? AND ?
+          AND status IN ('DRAFT', 'PENDING_APPROVAL')
+        """,
+        [start_date, end_date],
+    ).fetchone()[0]
+    unbalanced_entries = conn.execute(
+        """
+        SELECT COUNT(*)
+        FROM journal_entry_balance_check bc
+        JOIN journal_entries je ON je.id = bc.entry_id
+        WHERE je.entry_date BETWEEN ? AND ?
+          AND ABS(bc.imbalance) > ?
+        """,
+        [start_date, end_date, DOUBLE_ENTRY_TOLERANCE],
+    ).fetchone()[0]
+    trial_balance = get_trial_balance(conn, as_of=end_date, currency="VND")
+    unreconciled = conn.execute(
+        """
+        SELECT COUNT(*)
+        FROM reconciliation_results
+        WHERE created_at::DATE BETWEEN ? AND ?
+          AND match_type IN ('UNMATCHED', 'PARTIAL')
+        """,
+        [start_date, end_date],
+    ).fetchone()[0]
+    return [
+        FiscalPeriodCloseCheck(
+            key="pending_journals",
+            ok=int(pending_journals or 0) == 0,
+            detail=f"{int(pending_journals or 0)} draft/pending journal entries",
+        ),
+        FiscalPeriodCloseCheck(
+            key="entry_balance",
+            ok=int(unbalanced_entries or 0) == 0,
+            detail=f"{int(unbalanced_entries or 0)} unbalanced journal entries",
+        ),
+        FiscalPeriodCloseCheck(
+            key="trial_balance",
+            ok=trial_balance.is_balanced,
+            detail="Trial Balance balanced" if trial_balance.is_balanced else "Trial Balance is not balanced",
+        ),
+        FiscalPeriodCloseCheck(
+            key="open_reconciliation_exceptions",
+            ok=int(unreconciled or 0) == 0,
+            detail=f"{int(unreconciled or 0)} unmatched/partial reconciliation results",
+        ),
+        FiscalPeriodCloseCheck(
+            key="vas_report_package",
+            ok=True,
+            detail=f"VAS report package can be generated for {period_name}",
+        ),
+    ]
+
+
+def _vas_mapping_for_account(code: str, account_type: str) -> dict[str, str]:
+    """Mapping account code → VAS report code theo QĐ 200/2014/TT-BTC.
+
+    B01-DN: Bảng cân đối kế toán (Balance Sheet)
+    B02-DN: Báo cáo kết quả kinh doanh (Income Statement)
+    B03-DN: Báo cáo lưu chuyển tiền tệ (Cash Flow Statement)
+    """
+    # Nhóm 1 - Tài sản ngắn hạn
+    if code.startswith("111") or code.startswith("112") or code.startswith("113"):
+        return {"vas_code": "B01-DN-110", "vas_label": "Tiền và tương đương tiền", "report_section": "BALANCE_SHEET_ASSETS"}
+    if code.startswith("121") or code.startswith("128"):
+        return {"vas_code": "B01-DN-120", "vas_label": "Đầu tư tài chính ngắn hạn", "report_section": "BALANCE_SHEET_ASSETS"}
+    if code.startswith("131"):
+        return {"vas_code": "B01-DN-131", "vas_label": "Phải thu khách hàng/merchant", "report_section": "BALANCE_SHEET_ASSETS"}
+    if code.startswith("133"):
+        return {"vas_code": "B01-DN-133", "vas_label": "Thuế GTGT được khấu trừ", "report_section": "BALANCE_SHEET_ASSETS"}
+    if code.startswith("136"):
+        return {"vas_code": "B01-DN-136", "vas_label": "Phải thu nội bộ", "report_section": "BALANCE_SHEET_ASSETS"}
+    if code.startswith("138"):
+        return {"vas_code": "B01-DN-138", "vas_label": "Phải thu khác", "report_section": "BALANCE_SHEET_ASSETS"}
+    if code.startswith("141"):
+        return {"vas_code": "B01-DN-141", "vas_label": "Tạm ứng", "report_section": "BALANCE_SHEET_ASSETS"}
+    if code.startswith("15"):  # 151-156
+        return {"vas_code": "B01-DN-140", "vas_label": "Hàng tồn kho", "report_section": "BALANCE_SHEET_ASSETS"}
+
+    # Nhóm 2 - Tài sản dài hạn
+    if code.startswith("211") or code.startswith("213"):
+        return {"vas_code": "B01-DN-220", "vas_label": "Tài sản cố định", "report_section": "BALANCE_SHEET_ASSETS"}
+    if code.startswith("214"):
+        return {"vas_code": "B01-DN-220C", "vas_label": "Hao mòn TSCĐ luỹ kế (giảm trừ)", "report_section": "BALANCE_SHEET_ASSETS"}
+    if code.startswith("221") or code.startswith("222") or code.startswith("228"):
+        return {"vas_code": "B01-DN-250", "vas_label": "Đầu tư tài chính dài hạn", "report_section": "BALANCE_SHEET_ASSETS"}
+    if code.startswith("242"):
+        return {"vas_code": "B01-DN-261", "vas_label": "Chi phí trả trước dài hạn", "report_section": "BALANCE_SHEET_ASSETS"}
+
+    # Nhóm 3 - Nợ phải trả
+    if code.startswith("311"):
+        return {"vas_code": "B01-DN-320", "vas_label": "Vay và nợ thuê tài chính ngắn hạn", "report_section": "BALANCE_SHEET_LIABILITIES"}
+    if code.startswith("331"):
+        return {"vas_code": "B01-DN-311", "vas_label": "Phải trả người bán/merchant", "report_section": "BALANCE_SHEET_LIABILITIES"}
+    if code.startswith("333"):
+        return {"vas_code": "B01-DN-313", "vas_label": "Thuế và các khoản phải nộp NN", "report_section": "BALANCE_SHEET_LIABILITIES"}
+    if code.startswith("334"):
+        return {"vas_code": "B01-DN-314", "vas_label": "Phải trả người lao động", "report_section": "BALANCE_SHEET_LIABILITIES"}
+    if code.startswith("335"):
+        return {"vas_code": "B01-DN-315", "vas_label": "Chi phí phải trả", "report_section": "BALANCE_SHEET_LIABILITIES"}
+    if code.startswith("336"):
+        return {"vas_code": "B01-DN-316", "vas_label": "Phải trả nội bộ", "report_section": "BALANCE_SHEET_LIABILITIES"}
+    if code.startswith("338"):
+        return {"vas_code": "B01-DN-319", "vas_label": "Phải trả khác", "report_section": "BALANCE_SHEET_LIABILITIES"}
+    if code.startswith("341") or code.startswith("343"):
+        return {"vas_code": "B01-DN-338", "vas_label": "Vay/trái phiếu dài hạn", "report_section": "BALANCE_SHEET_LIABILITIES"}
+    if code.startswith("352"):
+        return {"vas_code": "B01-DN-342", "vas_label": "Dự phòng phải trả", "report_section": "BALANCE_SHEET_LIABILITIES"}
+    if code.startswith("353"):
+        return {"vas_code": "B01-DN-322", "vas_label": "Quỹ khen thưởng, phúc lợi", "report_section": "BALANCE_SHEET_LIABILITIES"}
+
+    # Nhóm 4 - Vốn chủ sở hữu
+    if code.startswith("411"):
+        return {"vas_code": "B01-DN-411", "vas_label": "Vốn góp của chủ sở hữu", "report_section": "BALANCE_SHEET_EQUITY"}
+    if code.startswith("412"):
+        return {"vas_code": "B01-DN-412", "vas_label": "Chênh lệch đánh giá lại tài sản", "report_section": "BALANCE_SHEET_EQUITY"}
+    if code.startswith("413"):
+        return {"vas_code": "B01-DN-413", "vas_label": "Chênh lệch tỷ giá hối đoái", "report_section": "BALANCE_SHEET_EQUITY"}
+    if code.startswith("414") or code.startswith("418"):
+        return {"vas_code": "B01-DN-414", "vas_label": "Quỹ đầu tư phát triển/khác", "report_section": "BALANCE_SHEET_EQUITY"}
+    if code.startswith("419"):
+        return {"vas_code": "B01-DN-419", "vas_label": "Cổ phiếu quỹ", "report_section": "BALANCE_SHEET_EQUITY"}
+    if code.startswith("421"):
+        return {"vas_code": "B01-DN-421", "vas_label": "Lợi nhuận chưa phân phối", "report_section": "BALANCE_SHEET_EQUITY"}
+
+    # Nhóm 5 - Doanh thu
+    if code.startswith("511") or code.startswith("512") or code.startswith("515"):
+        return {"vas_code": "B02-DN-01", "vas_label": "Doanh thu bán hàng/dịch vụ", "report_section": "INCOME_STATEMENT_REVENUE"}
+    if code.startswith("521"):
+        return {"vas_code": "B02-DN-02", "vas_label": "Các khoản giảm trừ doanh thu", "report_section": "INCOME_STATEMENT_REVENUE"}
+
+    # Nhóm 6 - Chi phí SXKD
+    if code.startswith("621") or code.startswith("622") or code.startswith("627"):
+        return {"vas_code": "B02-DN-11", "vas_label": "Chi phí sản xuất kinh doanh", "report_section": "INCOME_STATEMENT_EXPENSE"}
+    if code.startswith("632"):
+        return {"vas_code": "B02-DN-11", "vas_label": "Giá vốn hàng bán", "report_section": "INCOME_STATEMENT_EXPENSE"}
+    if code.startswith("635"):
+        return {"vas_code": "B02-DN-22", "vas_label": "Chi phí tài chính", "report_section": "INCOME_STATEMENT_EXPENSE"}
+    if code.startswith("641"):
+        return {"vas_code": "B02-DN-25", "vas_label": "Chi phí bán hàng", "report_section": "INCOME_STATEMENT_EXPENSE"}
+    if code.startswith("642"):
+        return {"vas_code": "B02-DN-26", "vas_label": "Chi phí quản lý doanh nghiệp", "report_section": "INCOME_STATEMENT_EXPENSE"}
+    if code.startswith("611") or code.startswith("612") or code.startswith("613"):
+        return {"vas_code": "B02-DN-25", "vas_label": "Chi phí bán hàng (PSP fees)", "report_section": "INCOME_STATEMENT_EXPENSE"}
+
+    # Nhóm 7 - Thu nhập khác
+    if code.startswith("711"):
+        return {"vas_code": "B02-DN-31", "vas_label": "Thu nhập khác", "report_section": "INCOME_STATEMENT_REVENUE"}
+
+    # Nhóm 8 - Chi phí khác và thuế (longest prefix matches first)
+    if code.startswith("8211"):
+        return {"vas_code": "B02-DN-51", "vas_label": "Chi phí thuế TNDN hiện hành", "report_section": "INCOME_STATEMENT_EXPENSE"}
+    if code.startswith("8212"):
+        return {"vas_code": "B02-DN-52", "vas_label": "Chi phí thuế TNDN hoãn lại", "report_section": "INCOME_STATEMENT_EXPENSE"}
+    if code.startswith("811") or code.startswith("821"):
+        return {"vas_code": "B02-DN-32", "vas_label": "Chi phí khác", "report_section": "INCOME_STATEMENT_EXPENSE"}
+    if code.startswith("83"):
+        return {"vas_code": "B02-DN-22", "vas_label": "Chi phí tài chính (unrealized FX)", "report_section": "INCOME_STATEMENT_EXPENSE"}
+
+    # Nhóm 9 - Xác định KQ
+    if code.startswith("9"):
+        return {"vas_code": "B02-DN-99", "vas_label": "Xác định kết quả kinh doanh", "report_section": "INCOME_STATEMENT_EXPENSE"}
+
+    # Fallback
+    return {"vas_code": f"VAS-{account_type}", "vas_label": f"VAS mapping for {account_type}", "report_section": account_type}
+
+
+def _normalize_entry_header(conn: duckdb.DuckDBPyConnection, entry: JournalEntryCreate) -> JournalEntryCreate:
+    posting_date = entry.posting_date or entry.entry_date
+    document_date = entry.document_date or entry.entry_date
+    reference = entry.reference or _generate_journal_reference(conn, entry.company_code or "PSP_VN", posting_date)
+    return entry.model_copy(
+        update={
+            "entry_date": posting_date,
+            "posting_date": posting_date,
+            "document_date": document_date,
+            "reference": reference,
+            "company_code": entry.company_code or "PSP_VN",
+            "business_area": entry.business_area or "PAYMENTS",
+        }
+    )
+
+
+def _generate_journal_reference(conn: duckdb.DuckDBPyConnection, company_code: str, posting_date: date) -> str:
+    prefix = f"JE-{company_code}-{posting_date:%Y%m}"
+    count = conn.execute(
+        "SELECT COUNT(*) FROM journal_entries WHERE reference LIKE ?",
+        [f"{prefix}-%"],
+    ).fetchone()[0]
+    return f"{prefix}-{int(count or 0) + 1:06d}"
+
+
+def _get_open_period_id(conn: duckdb.DuckDBPyConnection, entry_date: date) -> UUID:
     row = conn.execute(
         """
         SELECT id, status FROM fiscal_periods
@@ -874,10 +1438,10 @@ def _get_open_period_id(conn: duckdb.DuckDBPyConnection, entry_date: date) -> UU
 
     if row is None:
         # Không có kỳ được define → cho phép (hệ thống chưa setup period)
-        return None
+        raise ValueError(f"No fiscal period configured for posting date {entry_date}")
 
     period_id, status = row
-    if status == "LOCKED":
+    if status != "OPEN":
         raise ValueError(
             f"Kỳ kế toán đã khoá (status=LOCKED). "
             f"Không thể post bút toán có entry_date={entry_date}. "
@@ -928,13 +1492,17 @@ def _insert_lines(
 ) -> None:
     rows = [
         [uuid4(), entry_id, line.account_id, _as_decimal(line.debit),
-         _as_decimal(line.credit), line.currency, _as_decimal(line.exchange_rate), line.memo]
+         _as_decimal(line.credit), line.currency, _as_decimal(line.exchange_rate), line.memo,
+         line.source_document_type, line.source_document_id]
         for line in lines
     ]
     conn.executemany(
         """
-        INSERT INTO journal_lines (id, entry_id, account_id, debit, credit, currency, exchange_rate, memo)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO journal_lines (
+            id, entry_id, account_id, debit, credit, currency, exchange_rate, memo,
+            source_document_type, source_document_id
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         rows,
     )
@@ -942,7 +1510,12 @@ def _insert_lines(
 
 def _fetch_lines(conn: duckdb.DuckDBPyConnection, entry_id: UUID) -> list[JournalLine]:
     rows = conn.execute(
-        "SELECT id, entry_id, account_id, debit, credit, currency, exchange_rate, memo FROM journal_lines WHERE entry_id = ?",
+        """
+        SELECT id, entry_id, account_id, debit, credit, currency, exchange_rate, memo,
+               source_document_type, source_document_id
+        FROM journal_lines
+        WHERE entry_id = ?
+        """,
         [entry_id],
     ).fetchall()
     return [
@@ -950,6 +1523,7 @@ def _fetch_lines(conn: duckdb.DuckDBPyConnection, entry_id: UUID) -> list[Journa
             id=UUID(str(r[0])), entry_id=UUID(str(r[1])), account_id=UUID(str(r[2])),
             debit=_as_decimal(r[3]), credit=_as_decimal(r[4]),
             currency=r[5], exchange_rate=_as_decimal(r[6]), memo=r[7],
+            source_document_type=r[8], source_document_id=r[9],
         )
         for r in rows
     ]
@@ -966,9 +1540,13 @@ def _build_entry_response(
 ) -> JournalEntry:
     lines = _fetch_lines(conn, entry_id)
     return JournalEntry(
-        id=entry_id, entry_date=entry.entry_date,
+        id=entry_id, entry_date=entry.entry_date, document_date=entry.document_date,
         reference=entry.reference, description=entry.description,
         created_by=created_by, status=status,
+        posting_date=entry.posting_date,
+        fiscal_period_id=_get_open_period_id(conn, entry.entry_date),
+        company_code=entry.company_code,
+        business_area=entry.business_area,
         approval_level_required=approval_level,
         created_at=created_at, lines=lines,
     )

@@ -6,6 +6,8 @@ import { useQuery } from "@tanstack/react-query";
 
 import { reconciliationService } from "../../lib/services";
 import { useAuthStore } from "../../store/auth";
+import { useLanguage, type Locale } from "../../lib/i18n";
+import { LanguageToggle } from "./LanguageToggle";
 
 const NAV = [
   {
@@ -63,6 +65,53 @@ const NAV = [
     ],
   },
 ];
+
+const LABELS: Record<string, Record<Locale, string>> = {
+  "Tài chính · Đối soát": { vi: "Tài chính · Đối soát", en: "Finance · Reconciliation" },
+  "Tổng quan": { vi: "Tổng quan", en: "Overview" },
+  "Worklist": { vi: "Worklist", en: "Worklist" },
+  "Khớp 1 phần": { vi: "Khớp 1 phần", en: "Partial Match" },
+  "Đã khớp": { vi: "Đã khớp", en: "Matched" },
+  "Khớp thủ công": { vi: "Khớp thủ công", en: "Manual Match" },
+  "Sổ cái · GL": { vi: "Sổ cái · GL", en: "General Ledger · GL" },
+  "Bút toán": { vi: "Bút toán", en: "Journal Entries" },
+  "Giao dịch": { vi: "Giao dịch", en: "Transactions" },
+  "Cây tài khoản": { vi: "Cây tài khoản", en: "Chart of Accounts" },
+  "Kỳ kế toán": { vi: "Kỳ kế toán", en: "Fiscal Periods" },
+  "Tài sản cố định": { vi: "Tài sản cố định", en: "Fixed Assets" },
+  "AR · AP · Ngân quỹ": { vi: "AR · AP · Ngân quỹ", en: "AR · AP · Treasury" },
+  "Phải thu (AR)": { vi: "Phải thu (AR)", en: "Accounts Receivable (AR)" },
+  "Phải trả (AP)": { vi: "Phải trả (AP)", en: "Accounts Payable (AP)" },
+  "Ngân quỹ · Cash": { vi: "Ngân quỹ · Cash", en: "Cash Management" },
+  "Tỉ giá · FX": { vi: "Tỉ giá · FX", en: "FX Rates" },
+  "Nhập · Đầu vào": { vi: "Nhập · Đầu vào", en: "Input · Imports" },
+  "Import sao kê": { vi: "Import sao kê", en: "Import Bank Statement" },
+  "Import giao dịch": { vi: "Import giao dịch", en: "Import Transactions" },
+  "Nguồn dữ liệu": { vi: "Nguồn dữ liệu", en: "Data Sources" },
+  "Bộ luật khớp": { vi: "Bộ luật khớp", en: "Matching Rules" },
+  "Báo cáo · Thuế": { vi: "Báo cáo · Thuế", en: "Reports · Tax" },
+  "Báo cáo tài chính": { vi: "Báo cáo tài chính", en: "Financial Reports" },
+  "Thuế GTGT & TNDN": { vi: "Thuế GTGT & TNDN", en: "VAT & CIT" },
+  "Phiên chạy": { vi: "Phiên chạy", en: "Runs" },
+  "Nhật ký kiểm toán": { vi: "Nhật ký kiểm toán", en: "Audit Log" },
+  "Cấu hình": { vi: "Cấu hình", en: "Configuration" },
+  "Master data": { vi: "Master data", en: "Master Data" },
+  "Người dùng & RBAC": { vi: "Người dùng & RBAC", en: "Users & RBAC" },
+  "Đối soát": { vi: "Đối soát", en: "Reconciliation" },
+  "Nhập liệu": { vi: "Nhập liệu", en: "Imports" },
+  "Lịch sử": { vi: "Lịch sử", en: "History" },
+  "Sổ cái": { vi: "Sổ cái", en: "Ledger" },
+  "Báo cáo": { vi: "Báo cáo", en: "Reports" },
+  "Ngân quỹ": { vi: "Ngân quỹ", en: "Treasury" },
+  "Phải thu": { vi: "Phải thu", en: "Receivables" },
+  "Phải trả": { vi: "Phải trả", en: "Payables" },
+  "Hệ thống": { vi: "Hệ thống", en: "System" },
+  "Workspace": { vi: "Workspace", en: "Workspace" },
+};
+
+function tx(label: string, locale: Locale) {
+  return LABELS[label]?.[locale] ?? label;
+}
 
 function getActiveKey(pathname: string, tab: string | null): string {
   if (pathname === "/finance/reconciliation/dashboard") return "dashboard";
@@ -162,10 +211,9 @@ function TopBar({ crumb }: { crumb?: string[] }) {
   const router = useRouter();
   const logout = useAuthStore((s) => s.logout);
   const user = useAuthStore((s) => s.user);
+  const { locale, formatDate } = useLanguage();
   const now = new Date();
-  const timeStr = now
-    .toLocaleString("vi-VN", { day: "2-digit", month: "2-digit", year: "2-digit", hour: "2-digit", minute: "2-digit" })
-    .replace(",", " ·");
+  const timeStr = formatDate(now, { day: "2-digit", month: "2-digit", year: "2-digit", hour: "2-digit", minute: "2-digit" }).replace(",", " ·");
 
   const handleLogout = async () => {
     await logout();
@@ -186,18 +234,19 @@ function TopBar({ crumb }: { crumb?: string[] }) {
             {crumb.map((c, i) => (
               <span key={i} style={{ display: "flex", alignItems: "center", gap: 6 }}>
                 {i > 0 && <span style={{ opacity: 0.4, fontWeight: 400 }}>/</span>}
-                <span style={i === crumb.length - 1 ? { color: "var(--t0)", fontWeight: 600 } : {}}>{c}</span>
+                <span style={i === crumb.length - 1 ? { color: "var(--t0)", fontWeight: 600 } : {}}>{tx(c, locale)}</span>
               </span>
             ))}
           </div>
         </>
       )}
       <div className="tb-right">
+        <LanguageToggle theme="finance" />
         <div className="tb-search-wrap">
-          <input className="tb-search" placeholder="Tìm txn_ref, INV, MERCHANT..." />
+          <input className="tb-search" placeholder={locale === "vi" ? "Tìm txn_ref, INV, MERCHANT..." : "Search txn_ref, INV, MERCHANT..."} />
         </div>
         <span className="tb-time">{timeStr} ICT</span>
-        <button className="tb-iconbtn" title="Trợ giúp">?</button>
+        <button className="tb-iconbtn" title={locale === "vi" ? "Trợ giúp" : "Help"}>?</button>
         <button className="tb-iconbtn" title="Notifications">
           ⌬<span className="nb-dot" />
         </button>
@@ -214,7 +263,7 @@ function TopBar({ crumb }: { crumb?: string[] }) {
           <div className="tb-avatar" title={user?.email ?? ""}>
             {initials}
           </div>
-          <div style={{ lineHeight: 1.15, minWidth: 0, cursor: "pointer" }} onClick={handleLogout} title="Đăng xuất">
+          <div style={{ lineHeight: 1.15, minWidth: 0, cursor: "pointer" }} onClick={handleLogout} title={locale === "vi" ? "Đăng xuất" : "Sign out"}>
             <div
               style={{
                 fontSize: 11.5,
@@ -226,10 +275,10 @@ function TopBar({ crumb }: { crumb?: string[] }) {
                 maxWidth: 150,
               }}
             >
-              {user?.email?.split("@")[0] ?? "Người dùng"}
+              {user?.email?.split("@")[0] ?? (locale === "vi" ? "Người dùng" : "User")}
             </div>
             <div style={{ fontSize: 9.5, color: "var(--t3)", fontWeight: 500, letterSpacing: ".02em" }}>
-              Kế toán trưởng
+              {locale === "vi" ? "Kế toán trưởng" : "Chief Accountant"}
             </div>
           </div>
         </div>
@@ -240,6 +289,7 @@ function TopBar({ crumb }: { crumb?: string[] }) {
 
 function Sidebar({ active }: { active: string }) {
   const user = useAuthStore((s) => s.user);
+  const { locale } = useLanguage();
   const { data: reconItems = [] } = useQuery({
     queryKey: ["reconciliation", "ALL"],
     queryFn: () => reconciliationService.listResults({}),
@@ -251,14 +301,14 @@ function Sidebar({ active }: { active: string }) {
     <div className="sb">
       {NAV.map((group) => (
         <div className="sb-grp" key={group.grp}>
-          <div className="sb-lbl">{group.grp}</div>
+          <div className="sb-lbl">{tx(group.grp, locale)}</div>
           <div style={{ display: "flex", flexDirection: "column", gap: 1 }}>
             {group.items.map((item) => {
               const badge = item.k === "worklist" ? (worklistCount > 0 ? String(worklistCount) : undefined) : item.bdg;
               return (
                 <Link key={item.k} href={item.href} className={"sb-item" + (active === item.k ? " on" : "")}>
                   <span className="sb-ico">{item.ic}</span>
-                  <span>{item.label}</span>
+                  <span>{tx(item.label, locale)}</span>
                   {badge && (
                     <span className={"sb-bdg" + (item.bd === "warn" ? " warn" : item.bd === "ok" ? " ok" : item.bd === "info" ? " info" : "")}>
                       {badge}
@@ -281,7 +331,7 @@ function Sidebar({ active }: { active: string }) {
         </div>
         <div className="row">
           <span className="dot warn" />
-          VCB import lag 2m
+          {locale === "vi" ? "VCB import lag 2m" : "VCB import lag 2m"}
         </div>
       </div>
     </div>
@@ -297,9 +347,10 @@ export function ReconShell({
 }) {
   const pathname = usePathname();
   const searchParams = useSearchParams();
+  const { locale } = useLanguage();
   const tab = searchParams.get("tab") ?? (searchParams.get("sources") ? "sources" : null);
   const active = getActiveKey(pathname, tab);
-  const crumb = crumbOverride ?? getCrumb(pathname, tab);
+  const crumb = (crumbOverride ?? getCrumb(pathname, tab)).map((item) => tx(item, locale));
 
   return (
     <div className="scr" style={{ height: "100vh" }}>

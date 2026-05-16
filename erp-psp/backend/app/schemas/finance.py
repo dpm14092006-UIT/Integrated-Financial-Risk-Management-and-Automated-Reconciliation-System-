@@ -17,7 +17,7 @@ class InvoiceCreate(BaseModel):
 
 class Invoice(InvoiceCreate):
     id: UUID
-    status: Literal["DRAFT", "SENT", "PARTIAL", "PAID", "OVERDUE", "VOID"]
+    status: Literal["DRAFT", "POSTED", "SENT", "PARTIAL", "PAID", "OVERDUE", "CANCELLED", "VOID"]
     created_at: datetime
     paid_at: datetime | None = None
     payment_ref: str | None = None
@@ -35,9 +35,11 @@ class BillCreate(BaseModel):
 
 class Bill(BillCreate):
     id: UUID
-    status: Literal["PENDING", "APPROVED", "PAID", "VOID"]
+    status: Literal["DRAFT", "APPROVED", "POSTED", "PARTIAL", "PAID", "CANCELLED", "PENDING", "VOID"]
+    created_by: str | None = None
     approved_by: str | None = None
     approved_at: datetime | None = None
+    paid_by: str | None = None
     paid_at: datetime | None = None
 
 

@@ -66,7 +66,7 @@ export default function TransactionImportPage() {
           <button className="bt ghost" type="button" onClick={downloadGeneratedCsv}>
             <Download size={14} /> Tải file mẫu 500 dòng
           </button>
-          <a className="bt blue" href="/executive/transaction-monitor">
+          <a className="bt blue" href="/executive/transaction-monitor?scope=imported">
             Mở Transaction Monitor <ArrowRight size={14} />
           </a>
         </div>

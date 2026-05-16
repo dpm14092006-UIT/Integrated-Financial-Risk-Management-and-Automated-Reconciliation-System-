@@ -66,6 +66,100 @@ export interface TrialBalance {
   is_balanced: boolean;
 }
 
+export interface FinancialStatementLine {
+  code?: string | null;
+  label: string;
+  account_type?: string | null;
+  amount: number;
+}
+
+export interface BalanceSheet {
+  as_of: string;
+  currency: string;
+  assets: FinancialStatementLine[];
+  liabilities: FinancialStatementLine[];
+  equity: FinancialStatementLine[];
+  total_assets: number;
+  total_liabilities: number;
+  total_equity: number;
+  accounting_equation_balanced: boolean;
+}
+
+export interface IncomeStatement {
+  from_date: string;
+  to_date: string;
+  currency: string;
+  revenue: FinancialStatementLine[];
+  expenses: FinancialStatementLine[];
+  total_revenue: number;
+  total_expenses: number;
+  net_income: number;
+}
+
+export interface CashFlowStatement {
+  from_date: string;
+  to_date: string;
+  currency: string;
+  operating: FinancialStatementLine[];
+  investing: FinancialStatementLine[];
+  financing: FinancialStatementLine[];
+  total_operating: number;
+  total_investing: number;
+  total_financing: number;
+  net_cash_flow: number;
+}
+
+export interface VASMappingLine {
+  account_code: string;
+  account_name: string;
+  account_type: string;
+  vas_code: string;
+  vas_label: string;
+  report_section: string;
+}
+
+export interface VASReportPackage {
+  standard: string;
+  company_code: string;
+  currency: string;
+  from_date: string;
+  to_date: string;
+  trial_balance: TrialBalance;
+  balance_sheet: BalanceSheet;
+  income_statement: IncomeStatement;
+  cash_flow: CashFlowStatement;
+  mappings: VASMappingLine[];
+  controls: Record<string, boolean | string>;
+}
+
+export interface ReportDrilldownRow {
+  journal_entry_id: string;
+  journal_line_id: string;
+  entry_date: string;
+  reference: string;
+  description: string;
+  account_code: string;
+  account_name: string;
+  debit: number;
+  credit: number;
+  currency: string;
+  memo?: string | null;
+  source_document_type?: string | null;
+  source_document_id?: string | null;
+  source_transaction_id?: string | null;
+  source_txn_ref?: string | null;
+  source_table?: string | null;
+}
+
+export interface ReportDrilldown {
+  report_name: string;
+  account_code?: string | null;
+  from_date: string;
+  to_date: string;
+  currency: string;
+  rows: ReportDrilldownRow[];
+}
+
 export interface StatementRow {
   entry_date: string;
   reference: string;
@@ -93,6 +187,14 @@ export interface FiscalPeriod {
   locked_by?: string | null;
   locked_at?: string | null;
   created_at: string;
+}
+
+export interface FiscalPeriodCloseResult {
+  period_name: string;
+  status: string;
+  closed_by: string;
+  checks: { key: string; ok: boolean; detail: string }[];
+  run_id?: string | null;
 }
 
 export interface BlacklistEntry {
@@ -186,6 +288,31 @@ export class LedgerService extends ApiClient {
     });
   }
 
+  getVASReportPackage(from_date: string, to_date: string, currency = "VND", company_code = "PSP_VN"): Promise<VASReportPackage> {
+    return this.get<VASReportPackage>("/api/v1/reports/vas-package", {
+      params: { from_date, to_date, currency, company_code },
+    });
+  }
+
+  getReportDrilldown(params: {
+    report_name: string;
+    from_date: string;
+    to_date: string;
+    currency?: string;
+    account_code?: string;
+    limit?: number;
+  }): Promise<ReportDrilldown> {
+    return this.get<ReportDrilldown>(`/api/v1/reports/${params.report_name}/drilldown`, {
+      params: {
+        from_date: params.from_date,
+        to_date: params.to_date,
+        currency: params.currency ?? "VND",
+        account_code: params.account_code,
+        limit: params.limit,
+      },
+    });
+  }
+
   // ── Fiscal Periods ─────────────────────────────────────────────────────────
 
   listFiscalPeriods(): Promise<FiscalPeriod[]> {
@@ -198,6 +325,10 @@ export class LedgerService extends ApiClient {
 
   unlockFiscalPeriod(periodName: string, reason: string): Promise<{ detail: string }> {
     return this.patch<{ detail: string }>(`/api/v1/fiscal-periods/${periodName}/unlock`, { reason });
+  }
+
+  closeFiscalPeriod(periodName: string, reason: string, force = false): Promise<FiscalPeriodCloseResult> {
+    return this.post<FiscalPeriodCloseResult>(`/api/v1/fiscal-periods/${periodName}/close`, { reason, force });
   }
 
   // ── Blacklist ──────────────────────────────────────────────────────────────

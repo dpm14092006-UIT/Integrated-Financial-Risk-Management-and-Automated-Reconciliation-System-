@@ -301,9 +301,21 @@ def create_cost_allocation_rule(
     created_by: str,
     cost_element_account_code: str = "642",
     secondary_cost_element_code: str = "943",
+    cycle_type: str = "DISTRIBUTION",
 ) -> dict:
+    """Tạo cost allocation rule.
+
+    cycle_type:
+      - DISTRIBUTION: phân bổ giữ identity của primary cost element. Sender CC
+        DR primary CE → giảm, receiver CC CR primary CE → tăng (qua secondary CE).
+      - ASSESSMENT: gom toàn bộ chi phí primary CE ở sender → 1 secondary CE
+        duy nhất ở receiver. Mất identity primary CE.
+    """
     if allocation_value <= 0:
         raise ValueError("allocation_value must be greater than 0")
+    cycle_type = cycle_type.upper()
+    if cycle_type not in ("DISTRIBUTION", "ASSESSMENT"):
+        raise ValueError("cycle_type phải là DISTRIBUTION hoặc ASSESSMENT")
     _ensure_code_exists(conn, "cost_centers", "code", sender_cost_center)
     _ensure_code_exists(conn, "cost_centers", "code", receiver_cost_center)
     _ensure_account_code(conn, cost_element_account_code)
@@ -315,8 +327,8 @@ def create_cost_allocation_rule(
         INSERT INTO cost_allocation_rules (
             id, rule_code, name, sender_cost_center, receiver_cost_center,
             allocation_basis, allocation_value, cost_element_account_code,
-            secondary_cost_element_code, created_by, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            secondary_cost_element_code, cycle_type, created_by, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         [
             rule_id,
@@ -328,6 +340,7 @@ def create_cost_allocation_rule(
             allocation_value,
             cost_element_account_code,
             secondary_cost_element_code,
+            cycle_type,
             created_by,
             datetime.now(timezone.utc),
         ],
@@ -374,7 +387,8 @@ def run_cost_allocation(
     rule = conn.execute(
         """
         SELECT id, rule_code, name, sender_cost_center, receiver_cost_center,
-               allocation_basis, allocation_value, secondary_cost_element_code
+               allocation_basis, allocation_value, secondary_cost_element_code,
+               cost_element_account_code, cycle_type
         FROM cost_allocation_rules
         WHERE rule_code = ? AND is_active = TRUE
         """,
@@ -383,7 +397,8 @@ def run_cost_allocation(
     if rule is None:
         raise ValueError(f"Active allocation rule not found: {rule_code}")
 
-    rule_id, _, name, sender, receiver, basis, value, secondary_account = rule
+    rule_id, _, name, sender, receiver, basis, value, secondary_account, primary_account, cycle_type = rule
+    cycle_type = (cycle_type or "DISTRIBUTION").upper()
     duplicate = conn.execute(
         "SELECT id FROM cost_allocation_runs WHERE rule_id = ? AND period_name = ?",
         [rule_id, period_name],
@@ -392,15 +407,34 @@ def run_cost_allocation(
         raise ValueError(f"Allocation rule {rule_code} already ran for {period_name}")
 
     amount = base_amount if basis == "MANUAL_AMOUNT" else (base_amount * Decimal(str(value)) / Decimal("100")).quantize(Decimal("0.01"))
+
+    # ── Journal entry differs by cycle type ──────────────────────────────────
+    # DISTRIBUTION: primary CE chuyển từ sender→receiver, giữ identity của CE.
+    #   DR primary @receiver / CR primary @sender
+    # ASSESSMENT: gộp primary CEs vào 1 secondary CE.
+    #   DR secondary @receiver / CR secondary @sender (primary CE mất identity)
+    if cycle_type == "ASSESSMENT":
+        ref_prefix = "CO-ASMT"
+        je_account_dr = secondary_account
+        je_account_cr = secondary_account
+        memo_dr = f"Receiver CC {receiver} (secondary CE)"
+        memo_cr = f"Sender CC {sender} (secondary CE)"
+    else:  # DISTRIBUTION
+        ref_prefix = "CO-DIST"
+        je_account_dr = primary_account
+        je_account_cr = primary_account
+        memo_dr = f"Receiver CC {receiver} (primary CE {primary_account})"
+        memo_cr = f"Sender CC {sender} (primary CE {primary_account})"
+
     journal = post_journal_entry(
         conn,
         entry_date=period[0],
-        reference=f"CO-ALLOC-{period_name}-{rule_code}",
-        description=f"CO allocation {name}: {sender} -> {receiver}",
+        reference=f"{ref_prefix}-{period_name}-{rule_code}",
+        description=f"{cycle_type} {name}: {sender} -> {receiver}",
         created_by="system",
         lines=[
-            JournalLineInput(account_code=secondary_account, debit=amount, memo=f"Receiver CC {receiver}"),
-            JournalLineInput(account_code=secondary_account, credit=amount, memo=f"Sender CC {sender}"),
+            JournalLineInput(account_code=je_account_dr, debit=amount, memo=memo_dr),
+            JournalLineInput(account_code=je_account_cr, credit=amount, memo=memo_cr),
         ],
         currency=currency,
         auto_post=True,
@@ -429,6 +463,7 @@ def run_cost_allocation(
         "period_name": period_name,
         "allocated_amount": amount,
         "journal_entry_id": str(journal.id),
+        "cycle_type": cycle_type,
         "status": "POSTED",
     }
 

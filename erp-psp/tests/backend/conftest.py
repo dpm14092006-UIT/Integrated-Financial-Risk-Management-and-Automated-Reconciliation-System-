@@ -28,11 +28,15 @@ from app.db.seed import (
     _seed_approval_thresholds,
     _seed_blacklist_samples,
     _seed_co_master_data,
+    _seed_controlling_structure,
+    _seed_cost_elements,
     _seed_fi_organization,
     _seed_fiscal_periods,
+    _seed_fiscal_year_variants,
     _seed_fx_rates,
     _seed_merchants,
     _seed_recon_tolerance,
+    _seed_statistical_key_figures,
     _seed_tax_codes,
     _seed_users,
 )
@@ -45,9 +49,13 @@ def _seed_base_data(conn):
     _seed_users(conn)
     _seed_merchants(conn)
     _seed_fi_organization(conn)
+    _seed_controlling_structure(conn)
     _seed_co_master_data(conn)
+    _seed_cost_elements(conn)
+    _seed_statistical_key_figures(conn)
     _seed_tax_codes(conn)
     _seed_fiscal_periods(conn)
+    _seed_fiscal_year_variants(conn)  # AFTER fiscal_periods to backfill period_number/fiscal_year
     _seed_approval_thresholds(conn)
     _seed_recon_tolerance(conn)
     _seed_blacklist_samples(conn)

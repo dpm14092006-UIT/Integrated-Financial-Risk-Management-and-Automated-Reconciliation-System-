@@ -21,9 +21,13 @@ def seed_psp_data(conn: duckdb.DuckDBPyConnection) -> None:
     _seed_users(conn)
     _seed_merchants(conn)
     _seed_fi_organization(conn)
+    _seed_controlling_structure(conn)
     _seed_co_master_data(conn)
+    _seed_cost_elements(conn)
+    _seed_statistical_key_figures(conn)
     _seed_tax_codes(conn)
     _seed_fiscal_periods(conn)
+    _seed_fiscal_year_variants(conn)  # AFTER fiscal_periods to backfill period_number/fiscal_year
     _seed_approval_thresholds(conn)
     _seed_recon_tolerance(conn)
     _seed_blacklist_samples(conn)
@@ -51,45 +55,130 @@ def seed_psp_data(conn: duckdb.DuckDBPyConnection) -> None:
 # ── ACCOUNTS ──────────────────────────────────────────────────────────────────
 
 def _seed_accounts(conn: duckdb.DuckDBPyConnection) -> None:
-    # (code, name, type, currency, parent, normal_balance)
+    # (code, name, type, currency, parent, normal_balance, cash_flow_section)
+    # cash_flow_section: OPERATING | INVESTING | FINANCING | NONE
     accounts = [
-        ("1111", "Tiền mặt",                   "ASSET",     "VND",  None, "DEBIT"),
-        ("1121", "VCB VND",                     "ASSET",     "VND",  None, "DEBIT"),
-        ("1122", "Citibank USD",                "ASSET",     "USD",  None, "DEBIT"),
-        ("1123", "Binance USDT",                "ASSET",     "USDT", None, "DEBIT"),
-        ("1131", "E-wallet Clearing",           "ASSET",     "VND",  None, "DEBIT"),
-        ("1281", "Payment Gateway Clearing",    "ASSET",     "VND",  None, "DEBIT"),
-        ("131",  "Merchant Receivable",         "ASSET",     "VND",  None, "DEBIT"),
-        ("1388", "Other Receivables",           "ASSET",     "VND",  None, "DEBIT"),
-        ("2111", "Fixed Assets - Equipment",    "ASSET",     "VND",  None, "DEBIT"),
-        ("2141", "Accumulated Depreciation",    "ASSET",     "VND",  None, "CREDIT"),
-        ("331",  "Merchant Payable",            "LIABILITY", "VND",  None, "CREDIT"),
-        ("3331", "VAT Payable",                 "LIABILITY", "VND",  None, "CREDIT"),
-        ("3388", "Other Payables",              "LIABILITY", "VND",  None, "CREDIT"),
-        ("411",  "Owner Equity",                "EQUITY",    "VND",  None, "CREDIT"),
-        ("421",  "Retained Earnings",           "EQUITY",    "VND",  None, "CREDIT"),
-        ("511",  "Transaction Fee Revenue",     "REVENUE",   "VND",  None, "CREDIT"),
-        ("512",  "FX Revenue",                  "REVENUE",   "VND",  None, "CREDIT"),
-        ("515",  "Interest Income",             "REVENUE",   "VND",  None, "CREDIT"),
-        ("611",  "Acquiring Bank Fee",          "EXPENSE",   "VND",  None, "DEBIT"),
-        ("612",  "Card Network Fee",            "EXPENSE",   "VND",  None, "DEBIT"),
-        ("613",  "Bank Service Fee",            "EXPENSE",   "VND",  None, "DEBIT"),
-        ("635",  "FX Loss",                     "EXPENSE",   "VND",  None, "DEBIT"),
-        ("641",  "Marketing Cost",              "EXPENSE",   "VND",  None, "DEBIT"),
-        ("642",  "Compliance Cost",             "EXPENSE",   "VND",  None, "DEBIT"),
-        ("943",  "CO Allocation Clearing",      "EXPENSE",   "VND",  None, "CREDIT"),
-        ("811",  "Fraud Loss",                  "EXPENSE",   "VND",  None, "DEBIT"),
-        ("821",  "Chargeback Loss",             "EXPENSE",   "VND",  None, "DEBIT"),
-        ("831",  "Unrealized FX Gain/Loss",     "EXPENSE",   "VND",  None, "DEBIT"),
+        # ── CASH & CASH EQUIVALENTS — section field NONE vì chính nó là tiền
+        ("1111", "Tiền mặt",                   "ASSET",     "VND",  None, "DEBIT",  "NONE"),
+        ("1121", "VCB VND",                     "ASSET",     "VND",  None, "DEBIT",  "NONE"),
+        ("1122", "Citibank USD",                "ASSET",     "USD",  None, "DEBIT",  "NONE"),
+        ("1123", "Binance USDT",                "ASSET",     "USDT", None, "DEBIT",  "NONE"),
+        ("1131", "E-wallet Clearing",           "ASSET",     "VND",  None, "DEBIT",  "NONE"),
+        ("1281", "Payment Gateway Clearing",    "ASSET",     "VND",  None, "DEBIT",  "NONE"),
+
+        # ── RECEIVABLES (trade) → Operating
+        ("131",  "Merchant Receivable",         "ASSET",     "VND",  None, "DEBIT",  "OPERATING"),
+        ("1388", "Other Receivables",           "ASSET",     "VND",  None, "DEBIT",  "OPERATING"),
+
+        # ── FIXED ASSETS & INVESTMENTS → Investing
+        ("2111", "Fixed Assets - Equipment",    "ASSET",     "VND",  None, "DEBIT",  "INVESTING"),
+        ("2141", "Accumulated Depreciation",    "ASSET",     "VND",  None, "CREDIT", "INVESTING"),
+        ("121",  "Short-term Investments",      "ASSET",     "VND",  None, "DEBIT",  "INVESTING"),
+        ("221",  "Long-term Investments",       "ASSET",     "VND",  None, "DEBIT",  "INVESTING"),
+        ("228",  "Other Investments",           "ASSET",     "VND",  None, "DEBIT",  "INVESTING"),
+
+        # ── PAYABLES (trade) → Operating
+        ("331",  "Merchant Payable",            "LIABILITY", "VND",  None, "CREDIT", "OPERATING"),
+        ("3331", "VAT Payable",                 "LIABILITY", "VND",  None, "CREDIT", "OPERATING"),
+        ("3388", "Other Payables",              "LIABILITY", "VND",  None, "CREDIT", "OPERATING"),
+
+        # ── LOANS & DEBT → Financing
+        ("311",  "Short-term Loans",            "LIABILITY", "VND",  None, "CREDIT", "FINANCING"),
+        ("341",  "Long-term Loans",             "LIABILITY", "VND",  None, "CREDIT", "FINANCING"),
+
+        # ── EQUITY → Financing
+        ("411",  "Owner Equity",                "EQUITY",    "VND",  None, "CREDIT", "FINANCING"),
+        ("421",  "Retained Earnings",           "EQUITY",    "VND",  None, "CREDIT", "FINANCING"),
+
+        # ── REVENUE → Operating
+        ("511",  "Transaction Fee Revenue",     "REVENUE",   "VND",  None, "CREDIT", "OPERATING"),
+        ("512",  "FX Revenue",                  "REVENUE",   "VND",  None, "CREDIT", "OPERATING"),
+        ("515",  "Interest Income",             "REVENUE",   "VND",  None, "CREDIT", "OPERATING"),
+
+        # ── EXPENSE → Operating (trừ depreciation cost — phi cash flow)
+        ("611",  "Acquiring Bank Fee",          "EXPENSE",   "VND",  None, "DEBIT",  "OPERATING"),
+        ("612",  "Card Network Fee",            "EXPENSE",   "VND",  None, "DEBIT",  "OPERATING"),
+        ("613",  "Bank Service Fee",            "EXPENSE",   "VND",  None, "DEBIT",  "OPERATING"),
+        ("635",  "FX Loss",                     "EXPENSE",   "VND",  None, "DEBIT",  "OPERATING"),
+        ("641",  "Marketing Cost",              "EXPENSE",   "VND",  None, "DEBIT",  "OPERATING"),
+        ("642",  "Compliance Cost",             "EXPENSE",   "VND",  None, "DEBIT",  "OPERATING"),
+        ("943",  "CO Allocation Clearing",      "EXPENSE",   "VND",  None, "CREDIT", "NONE"),
+        ("811",  "Fraud Loss",                  "EXPENSE",   "VND",  None, "DEBIT",  "OPERATING"),
+        ("821",  "Chargeback Loss",             "EXPENSE",   "VND",  None, "DEBIT",  "OPERATING"),
+        ("831",  "Unrealized FX Gain/Loss",     "EXPENSE",   "VND",  None, "DEBIT",  "NONE"),
+
+        # ─── Vietnam VAS QĐ 200/2014/TT-BTC — extended chart of accounts ───
+        # Nhóm 1 - Tài sản ngắn hạn (Current Assets)
+        ("112",  "Tiền gửi ngân hàng (tổng hợp)","ASSET",     "VND",  None, "DEBIT",  "NONE"),
+        ("128",  "Đầu tư nắm giữ đến đáo hạn",   "ASSET",     "VND",  None, "DEBIT",  "INVESTING"),
+        ("133",  "Thuế GTGT được khấu trừ",      "ASSET",     "VND",  None, "DEBIT",  "OPERATING"),
+        ("136",  "Phải thu nội bộ",              "ASSET",     "VND",  None, "DEBIT",  "OPERATING"),
+        ("141",  "Tạm ứng",                      "ASSET",     "VND",  None, "DEBIT",  "OPERATING"),
+        ("151",  "Hàng mua đang đi đường",       "ASSET",     "VND",  None, "DEBIT",  "OPERATING"),
+        ("152",  "Nguyên liệu, vật liệu",        "ASSET",     "VND",  None, "DEBIT",  "OPERATING"),
+        ("153",  "Công cụ, dụng cụ",             "ASSET",     "VND",  None, "DEBIT",  "OPERATING"),
+        ("154",  "Chi phí SXKD dở dang",         "ASSET",     "VND",  None, "DEBIT",  "OPERATING"),
+        ("155",  "Thành phẩm",                   "ASSET",     "VND",  None, "DEBIT",  "OPERATING"),
+        ("156",  "Hàng hóa",                     "ASSET",     "VND",  None, "DEBIT",  "OPERATING"),
+
+        # Nhóm 2 - Tài sản dài hạn (Non-current Assets)
+        ("213",  "TSCĐ vô hình",                 "ASSET",     "VND",  None, "DEBIT",  "INVESTING"),
+        ("214",  "Hao mòn TSCĐ vô hình",         "ASSET",     "VND",  None, "CREDIT", "INVESTING"),
+        ("222",  "Đầu tư vào CT liên doanh, LK", "ASSET",     "VND",  None, "DEBIT",  "INVESTING"),
+        ("242",  "Chi phí trả trước",            "ASSET",     "VND",  None, "DEBIT",  "OPERATING"),
+
+        # Nhóm 3 - Nợ phải trả (Liabilities) — extension
+        ("333",  "Thuế và các khoản phải nộp NN","LIABILITY", "VND",  None, "CREDIT", "OPERATING"),
+        ("3333", "Thuế xuất, nhập khẩu",         "LIABILITY", "VND",  None, "CREDIT", "OPERATING"),
+        ("3334", "Thuế TNDN phải nộp",           "LIABILITY", "VND",  None, "CREDIT", "OPERATING"),
+        ("3335", "Thuế TNCN phải nộp",           "LIABILITY", "VND",  None, "CREDIT", "OPERATING"),
+        ("334",  "Phải trả người lao động",      "LIABILITY", "VND",  None, "CREDIT", "OPERATING"),
+        ("335",  "Chi phí phải trả",             "LIABILITY", "VND",  None, "CREDIT", "OPERATING"),
+        ("336",  "Phải trả nội bộ",              "LIABILITY", "VND",  None, "CREDIT", "OPERATING"),
+        ("338",  "Phải trả khác",                "LIABILITY", "VND",  None, "CREDIT", "OPERATING"),
+        ("343",  "Trái phiếu phát hành",         "LIABILITY", "VND",  None, "CREDIT", "FINANCING"),
+        ("352",  "Dự phòng phải trả",            "LIABILITY", "VND",  None, "CREDIT", "OPERATING"),
+        ("353",  "Quỹ khen thưởng, phúc lợi",    "LIABILITY", "VND",  None, "CREDIT", "OPERATING"),
+
+        # Nhóm 4 - Vốn chủ sở hữu (Equity) — extension
+        ("412",  "Chênh lệch đánh giá lại tài sản","EQUITY",   "VND",  None, "CREDIT", "FINANCING"),
+        ("413",  "Chênh lệch tỷ giá hối đoái",   "EQUITY",    "VND",  None, "CREDIT", "FINANCING"),
+        ("414",  "Quỹ đầu tư phát triển",        "EQUITY",    "VND",  None, "CREDIT", "FINANCING"),
+        ("418",  "Các quỹ thuộc VCSH",           "EQUITY",    "VND",  None, "CREDIT", "FINANCING"),
+        ("419",  "Cổ phiếu quỹ",                 "EQUITY",    "VND",  None, "DEBIT",  "FINANCING"),
+
+        # Nhóm 5 - Doanh thu (Revenue) — extension
+        ("521",  "Các khoản giảm trừ doanh thu", "REVENUE",   "VND",  None, "DEBIT",  "OPERATING"),
+
+        # Nhóm 6 - Chi phí SXKD (Cost of Production) — extension
+        ("621",  "Chi phí NVL trực tiếp",        "EXPENSE",   "VND",  None, "DEBIT",  "OPERATING"),
+        ("622",  "Chi phí nhân công trực tiếp",  "EXPENSE",   "VND",  None, "DEBIT",  "OPERATING"),
+        ("627",  "Chi phí sản xuất chung",       "EXPENSE",   "VND",  None, "DEBIT",  "OPERATING"),
+        ("632",  "Giá vốn hàng bán",             "EXPENSE",   "VND",  None, "DEBIT",  "OPERATING"),
+
+        # Nhóm 7 - Thu nhập khác (Other Revenue)
+        ("711",  "Thu nhập khác",                "REVENUE",   "VND",  None, "CREDIT", "OPERATING"),
+
+        # Nhóm 8 - Chi phí thuế TNDN
+        ("8211", "Chi phí thuế TNDN hiện hành",  "EXPENSE",   "VND",  None, "DEBIT",  "OPERATING"),
+        ("8212", "Chi phí thuế TNDN hoãn lại",   "EXPENSE",   "VND",  None, "DEBIT",  "OPERATING"),
+
+        # Nhóm 9 - Xác định kết quả kinh doanh
+        ("911",  "Xác định kết quả kinh doanh",  "EQUITY",    "VND",  None, "CREDIT", "NONE"),
     ]
-    for code, name, account_type, currency, parent_id, normal_balance in accounts:
+    for code, name, account_type, currency, parent_id, normal_balance, cash_flow_section in accounts:
         conn.execute(
             """
-            INSERT INTO accounts (id, code, name, account_type, currency, parent_id, normal_balance, is_active, created_at)
-            SELECT ?, ?, ?, ?, ?, ?, ?, TRUE, ?
+            INSERT INTO accounts (id, code, name, account_type, currency, parent_id, normal_balance, cash_flow_section, is_active, created_at)
+            SELECT ?, ?, ?, ?, ?, ?, ?, ?, TRUE, ?
             WHERE NOT EXISTS (SELECT 1 FROM accounts WHERE code = ?)
             """,
-            [str(uuid4()), code, name, account_type, currency, parent_id, normal_balance, utcnow(), code],
+            [str(uuid4()), code, name, account_type, currency, parent_id, normal_balance, cash_flow_section, utcnow(), code],
+        )
+        # Backfill cash_flow_section for existing rows (idempotent)
+        conn.execute(
+            "UPDATE accounts SET cash_flow_section = ? WHERE code = ? AND (cash_flow_section IS NULL OR cash_flow_section = '')",
+            [cash_flow_section, code],
         )
 
 
@@ -142,14 +231,39 @@ def _seed_merchants(conn: duckdb.DuckDBPyConnection) -> None:
 
 
 def _seed_fi_organization(conn: duckdb.DuckDBPyConnection) -> None:
-    conn.execute(
-        """
-        INSERT INTO company_codes (code, name, country, currency, is_active, created_at)
-        SELECT 'PSP_VN', 'Sentinel PSP Vietnam', 'VN', 'VND', TRUE, ?
-        WHERE NOT EXISTS (SELECT 1 FROM company_codes WHERE code = 'PSP_VN')
-        """,
-        [utcnow()],
-    )
+    # Client layer (SAP top of hierarchy)
+    clients = [
+        ("CLIENT_PSP",  "Sentinel PSP Group (Production)", "VN", True),
+        ("CLIENT_DEMO", "Demo/Training Client",            "VN", False),
+        ("CLIENT_QAS",  "Quality Assurance Client",        "VN", False),
+    ]
+    for code, name, country, is_prod in clients:
+        conn.execute(
+            """
+            INSERT INTO clients (code, name, country, is_production, is_active, created_at)
+            SELECT ?, ?, ?, ?, TRUE, ?
+            WHERE NOT EXISTS (SELECT 1 FROM clients WHERE code = ?)
+            """,
+            [code, name, country, is_prod, utcnow(), code],
+        )
+
+    # Multiple Company Codes for international consolidation testing (all under CLIENT_PSP)
+    companies = [
+        ("PSP_VN", "Sentinel PSP Vietnam",  "VN", "VND"),
+        ("PSP_SG", "Sentinel PSP Singapore","SG", "SGD"),
+        ("PSP_TH", "Sentinel PSP Thailand", "TH", "THB"),
+    ]
+    for code, name, country, currency in companies:
+        conn.execute(
+            """
+            INSERT INTO company_codes (code, name, country, currency, client_code, is_active, created_at)
+            SELECT ?, ?, ?, ?, 'CLIENT_PSP', TRUE, ?
+            WHERE NOT EXISTS (SELECT 1 FROM company_codes WHERE code = ?)
+            """,
+            [code, name, country, currency, utcnow(), code],
+        )
+    # Backfill existing rows
+    conn.execute("UPDATE company_codes SET client_code = 'CLIENT_PSP' WHERE client_code IS NULL")
     conn.execute(
         """
         INSERT INTO business_areas (code, name, company_code, is_active, created_at)
@@ -186,6 +300,14 @@ def _seed_fi_organization(conn: duckdb.DuckDBPyConnection) -> None:
         ("CARD_NETWORK", "Card Network Vendors", 15),
         ("OPS_VENDOR", "Operations Vendors", 30),
         ("TECH_VENDOR", "Technology Vendors", 30),
+        # Individual vendors thường dùng trong test & demo
+        ("V001",   "Test Vendor V001", 30),
+        ("VND001", "Test Vendor Co", 30),
+        ("VEN001", "Generic Vendor 001", 30),
+        ("VCB_FEES", "Vietcombank - PSP Fees Account", 15),
+        ("VISA_NETWORK", "Visa International", 30),
+        ("MASTERCARD_NETWORK", "Mastercard International", 30),
+        ("AWS_INFRA", "Amazon Web Services Vietnam", 30),
     ]
     for vendor_id, name, terms in vendors:
         conn.execute(
@@ -201,6 +323,64 @@ def _seed_fi_organization(conn: duckdb.DuckDBPyConnection) -> None:
 
 
 # ── FISCAL PERIODS ────────────────────────────────────────────────────────────
+
+def _seed_fiscal_year_variants(conn: duckdb.DuckDBPyConnection) -> None:
+    """Seed SAP fiscal year variants. K4 (calendar) là default cho VN."""
+    variants = [
+        ("K4", "Calendar Year (Jan-Dec)",       1,  12, False),
+        ("V3", "Fiscal Year Apr-Mar (Japan)",   4,  12, False),
+        ("V6", "Fiscal Year Jul-Jun (Australia)",7, 12, False),
+        ("V9", "Fiscal Year Oct-Sep (US Fed)", 10,  12, False),
+    ]
+    for code, name, sm, np, sp in variants:
+        conn.execute(
+            """
+            INSERT INTO fiscal_year_variants (code, name, start_month, number_of_periods, has_special_periods, created_at)
+            SELECT ?, ?, ?, ?, ?, ?
+            WHERE NOT EXISTS (SELECT 1 FROM fiscal_year_variants WHERE code = ?)
+            """,
+            [code, name, sm, np, sp, utcnow(), code],
+        )
+
+    # Backfill variant_code/period_number/fiscal_year for existing periods
+    # Default: K4 calendar variant
+    conn.execute(
+        "UPDATE fiscal_periods SET variant_code = 'K4' WHERE variant_code IS NULL"
+    )
+    conn.execute(
+        """
+        UPDATE fiscal_periods
+        SET period_number = CAST(SUBSTR(period_name, 6, 2) AS INTEGER),
+            fiscal_year   = CAST(SUBSTR(period_name, 1, 4) AS INTEGER)
+        WHERE period_number IS NULL OR fiscal_year IS NULL
+        """
+    )
+
+
+def _seed_controlling_structure(conn: duckdb.DuckDBPyConnection) -> None:
+    """Seed Operating Concern + Controlling Area (CO organizational structure)."""
+    conn.execute(
+        """
+        INSERT INTO operating_concerns (code, name, currency, is_active, created_at)
+        SELECT 'OC_PSP_GLOBAL', 'PSP Global Operating Concern', 'VND', TRUE, ?
+        WHERE NOT EXISTS (SELECT 1 FROM operating_concerns WHERE code = 'OC_PSP_GLOBAL')
+        """,
+        [utcnow()],
+    )
+    conn.execute(
+        """
+        INSERT INTO controlling_areas (code, name, currency, fiscal_year_variant, chart_of_accounts, operating_concern, is_active, created_at)
+        SELECT 'CA_PSP', 'PSP Vietnam Controlling Area', 'VND', 'K4', 'PSP_COA', 'OC_PSP_GLOBAL', TRUE, ?
+        WHERE NOT EXISTS (SELECT 1 FROM controlling_areas WHERE code = 'CA_PSP')
+        """,
+        [utcnow()],
+    )
+    # Backfill controlling_area on existing CO objects
+    conn.execute("UPDATE company_codes SET controlling_area = 'CA_PSP' WHERE controlling_area IS NULL")
+    conn.execute("UPDATE cost_centers SET controlling_area = 'CA_PSP' WHERE controlling_area IS NULL")
+    conn.execute("UPDATE profit_centers SET controlling_area = 'CA_PSP' WHERE controlling_area IS NULL")
+    conn.execute("UPDATE internal_orders SET controlling_area = 'CA_PSP' WHERE controlling_area IS NULL")
+
 
 def _seed_co_master_data(conn: duckdb.DuckDBPyConnection) -> None:
     cost_centers = [
@@ -246,6 +426,95 @@ def _seed_co_master_data(conn: duckdb.DuckDBPyConnection) -> None:
             WHERE NOT EXISTS (SELECT 1 FROM internal_orders WHERE code = ?)
             """,
             [code, name, cost_center, order_status, utcnow(), code],
+        )
+
+
+def _seed_cost_elements(conn: duckdb.DuckDBPyConnection) -> None:
+    """Seed Primary cost elements (linked to GL expense/revenue) and Secondary."""
+    # Primary: one CE per expense or revenue GL account
+    # Category: '01' = primary cost, '11' = revenue
+    primary_ces: list[tuple[str, str, str, str]] = [
+        ("CE_611", "Acquiring Bank Fee CE",     "01", "611"),
+        ("CE_612", "Card Network Fee CE",       "01", "612"),
+        ("CE_613", "Bank Service Fee CE",       "01", "613"),
+        ("CE_635", "FX Loss CE",                "01", "635"),
+        ("CE_641", "Marketing Cost CE",         "01", "641"),
+        ("CE_642", "Compliance Cost CE",        "01", "642"),
+        ("CE_811", "Fraud Loss CE",             "01", "811"),
+        ("CE_821", "Chargeback Loss CE",        "01", "821"),
+        ("CE_511", "Transaction Fee Revenue CE","11", "511"),
+        ("CE_512", "FX Revenue CE",             "11", "512"),
+        ("CE_515", "Interest Income CE",        "11", "515"),
+    ]
+    for code, name, category, gl in primary_ces:
+        conn.execute(
+            """
+            INSERT INTO cost_elements (code, name, cost_element_type, category, gl_account_code, controlling_area, is_active, created_at)
+            SELECT ?, ?, 'PRIMARY', ?, ?, 'CA_PSP', TRUE, ?
+            WHERE NOT EXISTS (SELECT 1 FROM cost_elements WHERE code = ?)
+            """,
+            [code, name, category, gl, utcnow(), code],
+        )
+
+    # Secondary: used only in CO for assessment (42) or distribution (43)
+    secondary_ces: list[tuple[str, str, str]] = [
+        ("SCE_DIST_RENT",  "Rent Distribution",       "43"),
+        ("SCE_DIST_UTIL",  "Utility Distribution",    "43"),
+        ("SCE_ASMT_IT",    "IT Service Assessment",   "42"),
+        ("SCE_ASMT_ADMIN", "Admin Service Assessment","42"),
+        ("SCE_ALLOC_943",  "Legacy CO Clearing (943)","43"),  # keeps compat with old rules
+    ]
+    for code, name, category in secondary_ces:
+        conn.execute(
+            """
+            INSERT INTO cost_elements (code, name, cost_element_type, category, gl_account_code, controlling_area, is_active, created_at)
+            SELECT ?, ?, 'SECONDARY', ?, NULL, 'CA_PSP', TRUE, ?
+            WHERE NOT EXISTS (SELECT 1 FROM cost_elements WHERE code = ?)
+            """,
+            [code, name, category, utcnow(), code],
+        )
+
+
+def _seed_statistical_key_figures(conn: duckdb.DuckDBPyConnection) -> None:
+    """Seed SKF masters + sample values cho period 2026-05 và 2026-06."""
+    skfs = [
+        ("SKF_HEADCOUNT", "Số nhân viên",     "PERSON",      "FIXED"),
+        ("SKF_AREA",      "Diện tích văn phòng","SQM",       "FIXED"),
+        ("SKF_TXN_VOL",   "Số giao dịch",     "TRANSACTION", "TOTAL"),
+        ("SKF_CPU_HRS",   "Giờ CPU sử dụng",  "HOUR",        "TOTAL"),
+    ]
+    for code, name, uom, category in skfs:
+        conn.execute(
+            """
+            INSERT INTO statistical_key_figures (code, name, unit_of_measure, category, controlling_area, is_active, created_at)
+            SELECT ?, ?, ?, ?, 'CA_PSP', TRUE, ?
+            WHERE NOT EXISTS (SELECT 1 FROM statistical_key_figures WHERE code = ?)
+            """,
+            [code, name, uom, category, utcnow(), code],
+        )
+
+    # Sample SKF values for cost centers (period 2026-05)
+    sample_values = [
+        ("SKF_HEADCOUNT", "FIN",  "2026-05", 15),
+        ("SKF_HEADCOUNT", "RISK", "2026-05", 10),
+        ("SKF_HEADCOUNT", "TECH", "2026-05", 25),
+        ("SKF_HEADCOUNT", "OPS",  "2026-05", 30),
+        ("SKF_AREA",      "FIN",  "2026-05", 200),
+        ("SKF_AREA",      "RISK", "2026-05", 150),
+        ("SKF_AREA",      "TECH", "2026-05", 350),
+        ("SKF_AREA",      "OPS",  "2026-05", 400),
+    ]
+    for skf, cc, period, value in sample_values:
+        conn.execute(
+            """
+            INSERT INTO skf_values (id, skf_code, cost_center_code, period_name, value, posted_by, posted_at)
+            SELECT ?, ?, ?, ?, ?, 'system@psp.vn', ?
+            WHERE NOT EXISTS (
+                SELECT 1 FROM skf_values
+                WHERE skf_code = ? AND cost_center_code = ? AND period_name = ?
+            )
+            """,
+            [str(uuid4()), skf, cc, period, value, utcnow(), skf, cc, period],
         )
 
 

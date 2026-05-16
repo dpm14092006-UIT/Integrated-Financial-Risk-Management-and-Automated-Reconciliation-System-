@@ -3,9 +3,10 @@ from __future__ import annotations
 import csv
 import io
 import json
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Annotated, Any
+from uuid import UUID
 
 import duckdb
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
@@ -16,7 +17,7 @@ from app.core.dependencies import get_db, get_event_publisher
 from app.core.event_publisher import EventPublisher
 from app.core.rbac import Role, get_current_user, require_role
 from app.services import audit_service
-from app.services.risk_service import score_transaction
+from app.services.risk_service import score_transaction, score_transactions_batch
 
 
 router = APIRouter(
@@ -24,6 +25,20 @@ router = APIRouter(
     tags=["transactions"],
     dependencies=[Depends(require_role(Role.FINANCE, Role.CFO, Role.COMPLIANCE, Role.ADMIN))],
 )
+
+RISK_MEDIUM_THRESHOLD = 0.85
+RISK_HIGH_THRESHOLD = 0.95
+RISK_CRITICAL_THRESHOLD = 0.99
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _normalize_datetime_value(value: Any) -> Any:
+    if isinstance(value, datetime) and value.tzinfo is not None:
+        return value.astimezone(timezone.utc)
+    return value
 
 
 def _rows_to_dicts(cursor: duckdb.DuckDBPyConnection) -> list[dict[str, Any]]:
@@ -139,7 +154,7 @@ def _insert_transaction_row(conn: duckdb.DuckDBPyConnection, row: dict[str, Any]
         [
             row["id"],
             row["txn_ref"],
-            row["txn_date"],
+            _normalize_datetime_value(row["txn_date"]),
             row["value_date"],
             row["amount"],
             row["currency"],
@@ -159,29 +174,23 @@ def _insert_transaction_row(conn: duckdb.DuckDBPyConnection, row: dict[str, Any]
             row.get("pre_screen_result"),
             row.get("risk_score"),
             row.get("risk_reason_codes"),
-            row.get("sla_deadline"),
+            _normalize_datetime_value(row.get("sla_deadline")),
             row.get("assigned_to"),
             row.get("raw_payload"),
-            row["created_at"],
+            _normalize_datetime_value(row["created_at"]),
         ],
     )
 
 
 def _replace_transaction_values(conn: duckdb.DuckDBPyConnection, transaction_id: str, updates: dict[str, Any]) -> None:
-    cursor = conn.execute("SELECT * FROM transactions WHERE id = ?", [transaction_id])
-    columns = [column[0] for column in cursor.description]
-    row = cursor.fetchone()
-    if not row:
+    if not conn.execute("SELECT 1 FROM transactions WHERE id = ?", [transaction_id]).fetchone():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Transaction not found")
-
-    values = dict(zip(columns, row))
-    values.update(updates)
-
-    placeholders = ", ".join("?" for _ in columns)
-    conn.execute("DELETE FROM transactions WHERE id = ?", [transaction_id])
+    if not updates:
+        return
+    assignments = ", ".join(f"{column} = ?" for column in updates)
     conn.execute(
-        f"INSERT INTO transactions ({', '.join(columns)}) VALUES ({placeholders})",
-        [values[column] for column in columns],
+        f"UPDATE transactions SET {assignments} WHERE id = ?",
+        [_normalize_datetime_value(value) for value in updates.values()] + [transaction_id],
     )
 
 
@@ -190,11 +199,12 @@ def _parse_datetime(value: str | None) -> datetime:
         return datetime.utcnow()
     normalized = value.strip().replace("Z", "+00:00")
     try:
-        return datetime.fromisoformat(normalized)
+        parsed = datetime.fromisoformat(normalized)
+        return parsed.astimezone(timezone.utc) if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
     except ValueError:
         for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
             try:
-                return datetime.strptime(normalized, fmt)
+                return datetime.strptime(normalized, fmt).replace(tzinfo=timezone.utc)
             except ValueError:
                 continue
     raise ValueError(f"Invalid txn_date: {value}")
@@ -208,11 +218,11 @@ def _parse_date(value: str | None) -> date | None:
 
 def _risk_level_from_score(score: float | None) -> str:
     score = score or 0.0
-    if score >= 0.85:
+    if score >= RISK_CRITICAL_THRESHOLD:
         return "CRITICAL"
-    if score >= 0.60:
+    if score >= RISK_HIGH_THRESHOLD:
         return "HIGH"
-    if score >= 0.35:
+    if score >= RISK_MEDIUM_THRESHOLD:
         return "MEDIUM"
     return "LOW"
 
@@ -266,20 +276,16 @@ def _unique_txn_ref(conn: duckdb.DuckDBPyConnection, txn_ref: str, row_number: i
     raise ValueError(f"Cannot generate unique txn_ref for duplicate {txn_ref}")
 
 
-@router.get("")
-async def list_transactions(
-    conn: Annotated[duckdb.DuckDBPyConnection, Depends(get_db)],
-    limit: int = Query(50, ge=1, le=5000),
-    offset: int = Query(0, ge=0),
-    search: str | None = Query(None),
-    currency: str | None = Query(None),
-    channel: str | None = Query(None),
-    direction: str | None = Query(None),
-    workflow_status: str | None = Query(None),
-    risk_level: str | None = Query(None),
-    classification: str | None = Query(None),
-    sort: str = Query("risk"),
-) -> dict[str, Any]:
+def _transaction_filters(
+    *,
+    search: str | None = None,
+    currency: str | None = None,
+    channel: str | None = None,
+    direction: str | None = None,
+    workflow_status: str | None = None,
+    risk_level: str | None = None,
+    classification: str | None = None,
+) -> tuple[str, list[Any]]:
     clauses: list[str] = []
     params: list[Any] = []
 
@@ -318,15 +324,125 @@ async def list_transactions(
     if risk_level:
         level = risk_level.upper()
         if level == "CRITICAL":
-            clauses.append("risk_score >= 0.85")
+            clauses.append("risk_score >= ?")
+            params.append(RISK_CRITICAL_THRESHOLD)
         elif level == "HIGH":
-            clauses.append("risk_score >= 0.60 AND risk_score < 0.85")
+            clauses.append("risk_score >= ? AND risk_score < ?")
+            params.extend([RISK_HIGH_THRESHOLD, RISK_CRITICAL_THRESHOLD])
         elif level == "MEDIUM":
-            clauses.append("risk_score >= 0.35 AND risk_score < 0.60")
+            clauses.append("risk_score >= ? AND risk_score < ?")
+            params.extend([RISK_MEDIUM_THRESHOLD, RISK_HIGH_THRESHOLD])
         elif level == "LOW":
-            clauses.append("(risk_score < 0.35 OR risk_score IS NULL)")
+            clauses.append("risk_score < ? AND risk_score IS NOT NULL")
+            params.append(RISK_MEDIUM_THRESHOLD)
+        elif level == "UNSCORED":
+            clauses.append("risk_score IS NULL")
 
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    return where, params
+
+
+@router.get("/summary")
+async def transaction_summary(
+    conn: Annotated[duckdb.DuckDBPyConnection, Depends(get_db)],
+    search: str | None = Query(None),
+    currency: str | None = Query(None),
+    channel: str | None = Query(None),
+    direction: str | None = Query(None),
+    workflow_status: str | None = Query(None),
+    risk_level: str | None = Query(None),
+    classification: str | None = Query(None),
+) -> dict[str, Any]:
+    where, params = _transaction_filters(
+        search=search,
+        currency=currency,
+        channel=channel,
+        direction=direction,
+        workflow_status=workflow_status,
+        risk_level=risk_level,
+        classification=classification,
+    )
+    row = conn.execute(
+        f"""
+        SELECT
+          COUNT(*) AS total,
+          COALESCE(SUM(CASE WHEN risk_score >= ? THEN 1 ELSE 0 END), 0) AS critical,
+          COALESCE(SUM(CASE WHEN risk_score >= ? AND risk_score < ? THEN 1 ELSE 0 END), 0) AS high,
+          COALESCE(SUM(CASE WHEN risk_score >= ? AND risk_score < ? THEN 1 ELSE 0 END), 0) AS medium,
+          COALESCE(SUM(CASE WHEN risk_score < ? AND risk_score IS NOT NULL THEN 1 ELSE 0 END), 0) AS low,
+          COALESCE(SUM(CASE WHEN risk_score IS NULL THEN 1 ELSE 0 END), 0) AS unscored,
+          COALESCE(SUM(CASE WHEN workflow_status = 'CFO_REVIEW' THEN 1 ELSE 0 END), 0) AS cfo_review,
+          COALESCE(SUM(CASE WHEN workflow_status = 'ESCALATED' THEN 1 ELSE 0 END), 0) AS escalated,
+          COALESCE(SUM(CASE WHEN workflow_status = 'RESOLVED' THEN 1 ELSE 0 END), 0) AS resolved,
+          COALESCE(AVG(risk_score), 0) AS avg_score
+        FROM transactions
+        {where}
+        """,
+        [
+            RISK_CRITICAL_THRESHOLD,
+            RISK_HIGH_THRESHOLD,
+            RISK_CRITICAL_THRESHOLD,
+            RISK_MEDIUM_THRESHOLD,
+            RISK_HIGH_THRESHOLD,
+            RISK_MEDIUM_THRESHOLD,
+            *params,
+        ],
+    ).fetchone()
+    channels = _rows_to_dicts(
+        conn.execute(
+            f"""
+            SELECT channel AS name, COUNT(*) AS count
+            FROM transactions
+            {where}
+            GROUP BY channel
+            ORDER BY count DESC
+            LIMIT 10
+            """,
+            params,
+        )
+    )
+    return {
+        "total": int(row[0] or 0),
+        "risk": {
+            "CRITICAL": int(row[1] or 0),
+            "HIGH": int(row[2] or 0),
+            "MEDIUM": int(row[3] or 0),
+            "LOW": int(row[4] or 0),
+            "UNSCORED": int(row[5] or 0),
+        },
+        "workflow": {
+            "CFO_REVIEW": int(row[6] or 0),
+            "ESCALATED": int(row[7] or 0),
+            "RESOLVED": int(row[8] or 0),
+        },
+        "avg_score": float(row[9] or 0),
+        "channels": channels,
+    }
+
+
+@router.get("")
+async def list_transactions(
+    conn: Annotated[duckdb.DuckDBPyConnection, Depends(get_db)],
+    limit: int = Query(50, ge=1, le=5000),
+    offset: int = Query(0, ge=0),
+    search: str | None = Query(None),
+    currency: str | None = Query(None),
+    channel: str | None = Query(None),
+    direction: str | None = Query(None),
+    workflow_status: str | None = Query(None),
+    risk_level: str | None = Query(None),
+    classification: str | None = Query(None),
+    sort: str = Query("risk"),
+) -> dict[str, Any]:
+    where, params = _transaction_filters(
+        search=search,
+        currency=currency,
+        channel=channel,
+        direction=direction,
+        workflow_status=workflow_status,
+        risk_level=risk_level,
+        classification=classification,
+    )
 
     order_by = "risk_score DESC NULLS LAST, txn_date DESC"
     if sort == "recent":
@@ -338,30 +454,46 @@ async def list_transactions(
     rows = _rows_to_dicts(
         conn.execute(
             f"""
+            WITH latest_risk AS (
+              SELECT
+                rs.transaction_id,
+                rs.model_version,
+                rs.is_fallback,
+                xe.feature_weights,
+                xe.explanation_text,
+                ROW_NUMBER() OVER (PARTITION BY rs.transaction_id ORDER BY rs.scored_at DESC) AS rn
+              FROM risk_scores rs
+              LEFT JOIN xai_explanations xe ON xe.risk_score_id = rs.id
+            )
             SELECT
-              id,
-              txn_ref,
-              txn_date,
-              value_date,
-              amount,
-              currency,
-              channel,
-              direction,
-              txn_type,
-              counterparty_bank,
-              counterparty_account,
-              merchant_code,
-              transaction_status,
-              ledger_status,
-              risk_status,
-              workflow_status,
-              compliance_status,
-              classification,
-              risk_score,
-              risk_reason_codes,
-              raw_payload,
-              created_at
-            FROM transactions
+              t.id,
+              t.txn_ref,
+              t.txn_date,
+              t.value_date,
+              t.amount,
+              t.currency,
+              t.channel,
+              t.direction,
+              t.txn_type,
+              t.counterparty_bank,
+              t.counterparty_account,
+              t.merchant_code,
+              t.transaction_status,
+              t.ledger_status,
+              t.risk_status,
+              t.workflow_status,
+              t.compliance_status,
+              t.classification,
+              t.risk_score,
+              t.risk_reason_codes,
+              t.raw_payload,
+              t.created_at,
+              lr.model_version AS risk_model_version,
+              lr.is_fallback AS risk_is_fallback,
+              lr.feature_weights AS xai_feature_weights,
+              lr.explanation_text AS xai_explanation_text
+            FROM transactions t
+            LEFT JOIN latest_risk lr ON lr.transaction_id = t.id AND lr.rn = 1
             {where}
             ORDER BY {order_by}
             LIMIT ? OFFSET ?
@@ -403,7 +535,7 @@ async def create_transaction(
                 "workflow_status": data["workflow_status"],
                 "compliance_status": data["compliance_status"],
                 "risk_score": data["risk_score"],
-                "created_at": conn.execute("SELECT CURRENT_TIMESTAMP").fetchone()[0],
+                "created_at": _utcnow(),
             },
         )
     except duckdb.ConstraintException as exc:
@@ -444,6 +576,7 @@ async def import_transactions_csv(
 
     settings = get_settings()
     result = TransactionImportResult(file_name=file.filename, imported=0, skipped=0, low_auto_approved=0, medium_finance_review=0, high_cfo_review=0, critical_cfo_review=0)
+    pending_scores: list[tuple[UUID, str, str]] = []
 
     for row_number, row in enumerate(reader, start=2):
         try:
@@ -495,24 +628,25 @@ async def import_transactions_csv(
                         "sla_deadline": None,
                         "assigned_to": None,
                         "raw_payload": _row_payload(normalized),
-                        "created_at": conn.execute("SELECT CURRENT_TIMESTAMP").fetchone()[0],
+                        "created_at": _utcnow(),
                     },
                 )
 
-            scored = await score_transaction(conn, transaction_id, publisher, settings)
-            level = _risk_level_from_score(scored.score)
-            new_txn_status, new_risk_status, new_workflow, new_compliance = _workflow_for_risk_level(level)
-            _replace_transaction_values(
-                conn,
-                str(transaction_id),
-                {
-                    "transaction_status": new_txn_status,
-                    "risk_status": new_risk_status,
-                    "workflow_status": new_workflow,
-                    "compliance_status": new_compliance,
-                },
-            )
+            pending_scores.append((UUID(str(transaction_id)), txn_ref, original_txn_ref))
+        except Exception as exc:
+            result.skipped += 1
+            result.errors.append(f"Row {row_number}: {exc}")
 
+    if pending_scores:
+        scored_results = await score_transactions_batch(
+            conn,
+            [transaction_id for transaction_id, _, _ in pending_scores],
+            publisher,
+            settings,
+        )
+        for (transaction_id, txn_ref, original_txn_ref), scored in zip(pending_scores, scored_results, strict=True):
+            level = _risk_level_from_score(scored.score)
+            _, _, new_workflow, _ = _workflow_for_risk_level(level)
             audit_service.log(
                 conn,
                 entity_type="transaction",
@@ -524,7 +658,6 @@ async def import_transactions_csv(
                 old_value=original_txn_ref if original_txn_ref != txn_ref else None,
                 reason=f"Imported from {file.filename}",
             )
-
             result.imported += 1
             if len(result.sample_refs) < 10:
                 result.sample_refs.append(txn_ref)
@@ -536,11 +669,111 @@ async def import_transactions_csv(
                 result.high_cfo_review += 1
             else:
                 result.critical_cfo_review += 1
-        except Exception as exc:
-            result.skipped += 1
-            result.errors.append(f"Row {row_number}: {exc}")
 
     return result
+
+
+@router.get("/reviewed")
+async def list_reviewed_transactions(
+    conn: Annotated[duckdb.DuckDBPyConnection, Depends(get_db)],
+    limit: int = Query(100, ge=1, le=1000),
+    offset: int = Query(0, ge=0),
+    action: str = Query("ALL", pattern="^(ALL|APPROVE|REJECT)$"),
+) -> dict[str, Any]:
+    action_filter = action.upper()
+    reviewed_cte = """
+        WITH latest_review AS (
+          SELECT
+            entity_id,
+            action AS audit_review_action,
+            performed_by AS audit_reviewed_by,
+            performed_at AS audit_reviewed_at,
+            reason AS audit_review_reason,
+            ROW_NUMBER() OVER (PARTITION BY entity_id ORDER BY performed_at DESC) AS rn
+          FROM audit_trail
+          WHERE entity_type = 'transaction' AND action IN ('REVIEW_APPROVE', 'REVIEW_REJECT')
+        ),
+        reviewed_transactions AS (
+          SELECT
+            t.id,
+            t.txn_ref,
+            t.txn_date,
+            t.value_date,
+            t.amount,
+            t.currency,
+            t.channel,
+            t.direction,
+            t.txn_type,
+            t.counterparty_bank,
+            t.counterparty_account,
+            t.merchant_code,
+            t.transaction_status,
+            t.ledger_status,
+            t.risk_status,
+            t.workflow_status,
+            t.compliance_status,
+            t.classification,
+            t.risk_score,
+            t.risk_reason_codes,
+            t.raw_payload,
+            t.created_at,
+            COALESCE(
+              lr.audit_review_action,
+              CASE
+                WHEN t.workflow_status = 'ESCALATED' THEN 'REVIEW_REJECT'
+                WHEN t.transaction_status = 'COMPLETED' AND t.workflow_status = 'RESOLVED' THEN 'REVIEW_APPROVE'
+                ELSE NULL
+              END
+            ) AS review_action,
+            lr.audit_reviewed_by AS reviewed_by,
+            COALESCE(lr.audit_reviewed_at, t.created_at) AS reviewed_at,
+            COALESCE(lr.audit_review_reason, 'Recovered from completed review workflow state') AS review_reason
+          FROM transactions t
+          LEFT JOIN latest_review lr ON t.id = lr.entity_id AND lr.rn = 1
+          WHERE
+            lr.rn = 1
+            OR (
+              t.risk_score >= ?
+              AND (
+                (t.transaction_status = 'COMPLETED' AND t.workflow_status = 'RESOLVED')
+                OR t.workflow_status = 'ESCALATED'
+              )
+            )
+        )
+    """
+    params: list[Any] = [RISK_MEDIUM_THRESHOLD]
+    action_where = ""
+    if action_filter != "ALL":
+        action_where = "WHERE review_action = ?"
+        params.append(f"REVIEW_{action_filter}")
+
+    rows = _rows_to_dicts(
+        conn.execute(
+            f"""
+            {reviewed_cte}
+            SELECT
+              id, txn_ref, txn_date, value_date, amount, currency, channel, direction, txn_type,
+              counterparty_bank, counterparty_account, merchant_code, transaction_status, ledger_status,
+              risk_status, workflow_status, compliance_status, classification, risk_score, risk_reason_codes,
+              raw_payload, created_at, review_action, reviewed_by, reviewed_at, review_reason
+            FROM reviewed_transactions
+            {action_where}
+            ORDER BY reviewed_at DESC, txn_date DESC
+            LIMIT ? OFFSET ?
+            """,
+            [*params, limit, offset],
+        )
+    )
+    total = conn.execute(
+        f"""
+        {reviewed_cte}
+        SELECT COUNT(*)
+        FROM reviewed_transactions
+        {action_where}
+        """,
+        params,
+    ).fetchone()[0]
+    return {"total": int(total), "limit": limit, "offset": offset, "items": rows}
 
 
 @router.patch("/{transaction_id}")
@@ -639,18 +872,21 @@ async def review_transaction(
     risk_score = existing.get("risk_score") or 0.0
 
     def risk_level(score: float) -> str:
-        if score >= 0.85: return "CRITICAL"
-        if score >= 0.60: return "HIGH"
-        if score >= 0.35: return "MEDIUM"
-        return "LOW"
+        return _risk_level_from_score(score)
 
     level = risk_level(risk_score)
     wf = existing.get("workflow_status", "")
+    txn_status = existing.get("transaction_status", "")
+    if txn_status in {"COMPLETED", "CLOSED"} or wf in {"RESOLVED", "ESCALATED"}:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Transaction has already reached a terminal review state",
+        )
 
     # Permission check
-    if role in ("CHIEF_ACCOUNTANT", "ADMIN") and level == "MEDIUM":
+    if role in ("CHIEF_ACCOUNTANT", "ADMIN") and level == "MEDIUM" and wf in {"IN_WORKLIST", "UNDER_REVIEW"}:
         reviewer = "CHIEF_ACCOUNTANT"
-    elif role in ("CFO", "ADMIN") and (level in ("HIGH", "CRITICAL") or wf == "CFO_REVIEW"):
+    elif role in ("CFO", "ADMIN") and (wf == "CFO_REVIEW" or (level in {"HIGH", "CRITICAL"} and wf in {"CFO_REVIEW", "UNDER_REVIEW"})):
         reviewer = "CFO"
     else:
         raise HTTPException(

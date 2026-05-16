@@ -52,30 +52,55 @@ class V4Runtime:
             self.conn = duckdb.connect(database_path, read_only=True)
 
     def predict_transaction(self, txn: dict[str, Any]) -> V4Prediction:
+        return self.predict_transactions([txn])[0]
+
+    def predict_transactions(self, txns: list[dict[str, Any]]) -> list[V4Prediction]:
+        if not txns:
+            return []
+
         started = time.perf_counter()
-        vector = np.asarray([self._build_features(txn)], dtype=np.float32)
-        et_score = float(self.extra_trees.predict_proba(vector)[0][1]) if self.extra_trees is not None else 0.0
-        cb_score = float(self.catboost.predict_proba(vector)[0][1]) if self.catboost is not None else 0.0
-        hg_score = float(self.histgb.predict_proba(vector)[0][1]) if self.histgb is not None else 0.0
-        anomaly_score = self._predict_anomaly(vector)
-        final_score = self._predict_meta(cb_score, hg_score, et_score, anomaly_score)
-
-        feature_weights = self._top_feature_weights(vector[0])
-        latency_ms = (time.perf_counter() - started) * 1000
-        top_signal_text = ", ".join(weight.feature for weight in feature_weights[:3]) or "model inference"
-
-        return V4Prediction(
-            transaction_id=str(txn.get("transaction_id") or txn.get("txn_ref") or ""),
-            score=final_score,
-            risk_level=_risk_level(final_score),
-            anomaly_score=anomaly_score,
-            lgbm_score=max(et_score, hg_score),
-            catboost_score=cb_score,
-            feature_weights=feature_weights,
-            model_version=str(self.manifest.get("model_version", "ibm-v4.0")),
-            latency_ms=latency_ms,
-            explanation_text=f"Top signals: {top_signal_text}. Threshold={self.best_threshold:.4f}",
+        matrix = np.asarray([self._build_features(txn) for txn in txns], dtype=np.float32)
+        row_count = matrix.shape[0]
+        et_scores = (
+            np.asarray(self.extra_trees.predict_proba(matrix), dtype=float)[:, 1]
+            if self.extra_trees is not None
+            else np.zeros(row_count, dtype=float)
         )
+        cb_scores = (
+            np.asarray(self.catboost.predict_proba(matrix), dtype=float)[:, 1]
+            if self.catboost is not None
+            else np.zeros(row_count, dtype=float)
+        )
+        hg_scores = (
+            np.asarray(self.histgb.predict_proba(matrix), dtype=float)[:, 1]
+            if self.histgb is not None
+            else np.zeros(row_count, dtype=float)
+        )
+        anomaly_scores = self._predict_anomaly_batch(matrix)
+        final_scores = self._predict_meta_batch(cb_scores, hg_scores, et_scores, anomaly_scores)
+        latency_per_row_ms = (time.perf_counter() - started) * 1000 / max(row_count, 1)
+        model_version = str(self.manifest.get("model_version", "ibm-v4.0"))
+
+        predictions: list[V4Prediction] = []
+        for idx, txn in enumerate(txns):
+            feature_weights = self._top_feature_weights(matrix[idx])
+            top_signal_text = ", ".join(weight.feature for weight in feature_weights[:3]) or "model inference"
+            final_score = float(final_scores[idx])
+            predictions.append(
+                V4Prediction(
+                    transaction_id=str(txn.get("transaction_id") or txn.get("txn_ref") or ""),
+                    score=final_score,
+                    risk_level=_risk_level(final_score),
+                    anomaly_score=float(anomaly_scores[idx]),
+                    lgbm_score=float(max(et_scores[idx], hg_scores[idx])),
+                    catboost_score=float(cb_scores[idx]),
+                    feature_weights=feature_weights,
+                    model_version=model_version,
+                    latency_ms=latency_per_row_ms,
+                    explanation_text=f"Top signals: {top_signal_text}. Threshold={self.best_threshold:.4f}",
+                )
+            )
+        return predictions
 
     def _load_models(self) -> None:
         ensemble_path = self.models_dir / "ensemble.joblib"
@@ -117,23 +142,41 @@ class V4Runtime:
         self.best_threshold = float(meta_bundle.get("best_threshold", self.best_threshold))
 
     def _predict_anomaly(self, vector: np.ndarray) -> float:
+        return float(self._predict_anomaly_batch(vector)[0])
+
+    def _predict_anomaly_batch(self, matrix: np.ndarray) -> np.ndarray:
         if self.anomaly is None:
-            return 0.0
-        raw = -self.anomaly.decision_function(vector)
+            return np.zeros(matrix.shape[0], dtype=float)
+        raw = np.asarray(-self.anomaly.decision_function(matrix), dtype=float)
         if raw.ndim == 0:
-            return float(np.clip((float(raw) + 0.5) / 1.0, 0.0, 1.0))
-        return float(np.clip((raw[0] + 0.5) / 1.0, 0.0, 1.0))
+            raw = raw.reshape(1)
+        return np.clip((raw + 0.5) / 1.0, 0.0, 1.0).astype(float)
 
     def _predict_meta(self, cb_score: float, hg_score: float, et_score: float, anomaly_score: float) -> float:
+        return float(
+            self._predict_meta_batch(
+                np.asarray([cb_score], dtype=float),
+                np.asarray([hg_score], dtype=float),
+                np.asarray([et_score], dtype=float),
+                np.asarray([anomaly_score], dtype=float),
+            )[0]
+        )
+
+    def _predict_meta_batch(
+        self,
+        cb_scores: np.ndarray,
+        hg_scores: np.ndarray,
+        et_scores: np.ndarray,
+        anomaly_scores: np.ndarray,
+    ) -> np.ndarray:
         if self.meta_model is None or self.meta_scaler is None:
-            return max(cb_score, hg_score, et_score)
+            return np.maximum.reduce([cb_scores, hg_scores, et_scores]).astype(float)
 
         n_expected = int(getattr(self.meta_scaler, "n_features_in_", 4))
-        et_proxy = et_score if self.extra_trees is not None else (cb_score + hg_score) / 2.0
-        anomaly_proxy = anomaly_score if self.anomaly is not None else 0.0
-        meta_values = [et_proxy, cb_score, hg_score, anomaly_proxy][:n_expected]
-        meta_input = np.asarray([meta_values], dtype=np.float32)
-        return float(self.meta_model.predict_proba(self.meta_scaler.transform(meta_input))[0][1])
+        et_proxy = et_scores if self.extra_trees is not None else (cb_scores + hg_scores) / 2.0
+        anomaly_proxy = anomaly_scores if self.anomaly is not None else np.zeros_like(cb_scores)
+        meta_input = np.column_stack([et_proxy, cb_scores, hg_scores, anomaly_proxy])[:, :n_expected].astype(np.float32)
+        return np.asarray(self.meta_model.predict_proba(self.meta_scaler.transform(meta_input)), dtype=float)[:, 1]
 
     def _build_features(self, txn: dict[str, Any]) -> list[float]:
         amount = float(txn.get("amount") or 0.0)
@@ -313,10 +356,10 @@ def _parse_payload(raw_payload: Any) -> dict[str, Any]:
 
 
 def _risk_level(score: float) -> str:
-    if score >= 0.85:
+    if score >= 0.99:
         return "CRITICAL"
-    if score >= 0.60:
+    if score >= 0.95:
         return "HIGH"
-    if score >= 0.35:
+    if score >= 0.85:
         return "MEDIUM"
     return "LOW"

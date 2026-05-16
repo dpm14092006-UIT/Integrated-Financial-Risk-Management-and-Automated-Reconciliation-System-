@@ -16,6 +16,8 @@ class JournalLineCreate(BaseModel):
     currency: str = "VND"
     exchange_rate: Decimal = Decimal("1")
     memo: Optional[str] = None
+    source_document_type: Optional[str] = None
+    source_document_id: Optional[UUID] = None
 
 
 class JournalLine(JournalLineCreate):
@@ -30,17 +32,25 @@ class JournalLine(JournalLineCreate):
 class JournalEntryCreate(BaseModel):
     """Tạo journal entry — auto-post nếu system entry, ngược lại tạo DRAFT."""
     entry_date: date
-    reference: str
+    document_date: Optional[date] = None
+    posting_date: Optional[date] = None
+    reference: Optional[str] = None
     description: str
     created_by: str
+    company_code: str = "PSP_VN"
+    business_area: str = "PAYMENTS"
     lines: list[JournalLineCreate]
 
 
 class JournalEntryDraftCreate(BaseModel):
     """Tạo DRAFT journal entry — bắt buộc đi qua approval workflow."""
     entry_date: date
-    reference: str
+    document_date: Optional[date] = None
+    posting_date: Optional[date] = None
+    reference: Optional[str] = None
     description: str
+    company_code: str = "PSP_VN"
+    business_area: str = "PAYMENTS"
     lines: list[JournalLineCreate]
     # created_by lấy từ JWT token, không nhận từ body
 
@@ -48,12 +58,15 @@ class JournalEntryDraftCreate(BaseModel):
 class JournalEntry(BaseModel):
     id: UUID
     entry_date: date
+    document_date: Optional[date] = None
     reference: str
     description: str
     created_by: str
     status: str                             # DRAFT | PENDING_APPROVAL | POSTED | REJECTED | REVERSED
     posting_date: Optional[date] = None
     fiscal_period_id: Optional[UUID] = None
+    company_code: str = "PSP_VN"
+    business_area: str = "PAYMENTS"
 
     # Approval workflow
     approved_by: Optional[str] = None
@@ -150,6 +163,57 @@ class CashFlowStatement(BaseModel):
     net_cash_flow: Decimal = Decimal("0")
 
 
+class VASMappingLine(BaseModel):
+    account_code: str
+    account_name: str
+    account_type: str
+    vas_code: str
+    vas_label: str
+    report_section: str
+
+
+class VASReportPackage(BaseModel):
+    standard: str = "VAS"
+    company_code: str = "PSP_VN"
+    currency: str
+    from_date: date
+    to_date: date
+    trial_balance: TrialBalance
+    balance_sheet: BalanceSheet
+    income_statement: IncomeStatement
+    cash_flow: CashFlowStatement
+    mappings: list[VASMappingLine]
+    controls: dict[str, bool | str]
+
+
+class ReportDrilldownRow(BaseModel):
+    journal_entry_id: UUID
+    journal_line_id: UUID
+    entry_date: date
+    reference: str
+    description: str
+    account_code: str
+    account_name: str
+    debit: Decimal = Decimal("0")
+    credit: Decimal = Decimal("0")
+    currency: str
+    memo: Optional[str] = None
+    source_document_type: Optional[str] = None
+    source_document_id: Optional[str] = None
+    source_transaction_id: Optional[str] = None
+    source_txn_ref: Optional[str] = None
+    source_table: Optional[str] = None
+
+
+class ReportDrilldown(BaseModel):
+    report_name: str
+    account_code: Optional[str] = None
+    from_date: date
+    to_date: date
+    currency: str
+    rows: list[ReportDrilldownRow]
+
+
 class SubledgerReconciliationRow(BaseModel):
     reference: str
     subledger_amount: Decimal = Decimal("0")
@@ -210,6 +274,25 @@ class FiscalPeriodLockRequest(BaseModel):
 
 class FiscalPeriodUnlockRequest(BaseModel):
     reason: str = Field(..., min_length=5)
+
+
+class FiscalPeriodCloseRequest(BaseModel):
+    reason: str = Field(..., min_length=5)
+    force: bool = False
+
+
+class FiscalPeriodCloseCheck(BaseModel):
+    key: str
+    ok: bool
+    detail: str
+
+
+class FiscalPeriodCloseResult(BaseModel):
+    period_name: str
+    status: str
+    closed_by: str
+    checks: list[FiscalPeriodCloseCheck]
+    run_id: Optional[UUID] = None
 
 
 # ── BLACKLIST ─────────────────────────────────────────────────────────────────

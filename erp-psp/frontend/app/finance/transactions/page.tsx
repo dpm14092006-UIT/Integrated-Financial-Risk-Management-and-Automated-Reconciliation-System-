@@ -91,18 +91,26 @@ function toPayload(form: TxnForm): TransactionPayload {
 
 export default function TransactionsPage() {
   const queryClient = useQueryClient();
+  const [searchInput, setSearchInput] = useState("");
   const [search, setSearch] = useState("");
   const [editing, setEditing] = useState<TransactionRow | null>(null);
   const [formOpen, setFormOpen] = useState(false);
   const [form, setForm] = useState<TxnForm>(DEFAULT_FORM);
-  const limit = 5000;
+  const limit = 1000;
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSearch(searchInput.trim()), 350);
+    return () => window.clearTimeout(timer);
+  }, [searchInput]);
 
   const { data, isLoading, isError, dataUpdatedAt } = useQuery({
     queryKey: ["transactions", { search, limit }],
     queryFn: () => transactionsService.list({ search: search || undefined, limit }),
     retry: 1,
-    refetchInterval: 3000,
-    refetchIntervalInBackground: true,
+    refetchInterval: 30000,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: true,
+    staleTime: 10000,
   });
 
   const refresh = useCallback(() => {
@@ -205,13 +213,13 @@ export default function TransactionsPage() {
         <div>
           <div className="ph-title">Giao dịch · Transactions</div>
           <div className="ph-sub">
-            {total.toLocaleString("vi-VN")} giao dịch trong database · tự cập nhật mỗi 3s · cập nhật {updatedAt}
+            {total.toLocaleString("vi-VN")} giao dịch trong database · hiển thị {rows.length.toLocaleString("vi-VN")} dòng gần nhất · tự cập nhật mỗi 30s · cập nhật {updatedAt}
           </div>
         </div>
         <div className="ph-act">
           <input
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
+            value={searchInput}
+            onChange={(event) => setSearchInput(event.target.value)}
             placeholder="Tìm theo txn_ref, bank, account, merchant..."
             className="journal-input"
             style={{ width: 320 }}

@@ -5,6 +5,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "sonner";
 
 import { queryClient } from "../lib/api-client";
+import { LanguageProvider } from "../lib/i18n";
 import { useEventStream } from "../hooks/useEventStream";
 import { useAuthStore } from "../store/auth";
 
@@ -16,8 +17,10 @@ export default function Providers({ children }: { children: React.ReactNode }) {
   }, [checkAuth]);
   return (
     <QueryClientProvider client={queryClient}>
-      {children}
-      <Toaster richColors position="top-right" />
+      <LanguageProvider>
+        {children}
+        <Toaster richColors position="top-right" />
+      </LanguageProvider>
     </QueryClientProvider>
   );
 }

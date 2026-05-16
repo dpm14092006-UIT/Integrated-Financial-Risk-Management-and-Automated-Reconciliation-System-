@@ -151,17 +151,17 @@ def classify_transaction(
         return "PROBLEM"
 
     # Score-based + recon (theo ma trận đã review)
-    if risk_score >= 0.85:
+    if risk_score >= 0.99:
         return "CRITICAL"
 
-    if risk_score >= 0.60:
+    if risk_score >= 0.95:
         return "DANGEROUS"
 
     # MATCHED nhưng risk medium → PROBLEM (đây là điểm sửa quan trọng so với logic cũ)
-    if recon_status == "MATCHED" and risk_score < 0.30:
+    if recon_status == "MATCHED" and risk_score < 0.85:
         return "NORMAL"
 
-    if recon_status == "MATCHED" and 0.30 <= risk_score < 0.60:
+    if recon_status == "MATCHED" and 0.85 <= risk_score < 0.95:
         return "PROBLEM"
 
     if recon_status in ("PARTIAL", "UNMATCHED"):

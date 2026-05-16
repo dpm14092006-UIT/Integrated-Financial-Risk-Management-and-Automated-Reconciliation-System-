@@ -1,6 +1,7 @@
 ﻿"use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import {
   BarChart, Bar, Cell, ResponsiveContainer,
   XAxis, YAxis, Tooltip, CartesianGrid,
@@ -15,6 +16,7 @@ import { KpiCard } from "../../../components/ui/KpiCard";
 import { Panel, PanelHead, PanelTag, PanelTitle } from "../../../components/ui/Panel";
 import { Button } from "../../../components/ui/Button";
 import { cn } from "../../../lib/cn";
+import { useRealtimeStore } from "../../../store/realtime";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -39,6 +41,10 @@ interface Txn {
   classification: string | null;
   risk_reason_codes: string | null;
   raw_payload: string | null;
+  risk_model_version?: string | null;
+  risk_is_fallback?: boolean | null;
+  xai_feature_weights?: string | null;
+  xai_explanation_text?: string | null;
 }
 
 interface TxnsResp {
@@ -46,9 +52,22 @@ interface TxnsResp {
   items: Txn[];
 }
 
+interface SummaryResp {
+  total: number;
+  risk: Record<RiskLevel | "UNSCORED", number>;
+  workflow: {
+    CFO_REVIEW?: number;
+    ESCALATED?: number;
+    RESOLVED?: number;
+  };
+  avg_score: number;
+  channels: { name: string; count: number }[];
+}
+
 interface RawPayload {
   source?: string;
   risk_level?: string;
+  scenario?: string;
   from_entity?: string;
   to_entity?: string;
   payment_format?: string;
@@ -57,14 +76,25 @@ interface RawPayload {
   is_cross_border?: boolean;
 }
 
+interface XaiFeatureWeight {
+  feature: string;
+  weight: number;
+  value?: number | string | boolean | null;
+  direction?: "increase_risk" | "decrease_risk" | "neutral" | string;
+}
+
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
 function riskLevel(score: number | null): RiskLevel {
   if (score === null || score === undefined) return "LOW";
-  if (score >= 0.85) return "CRITICAL";
-  if (score >= 0.60) return "HIGH";
-  if (score >= 0.35) return "MEDIUM";
+  if (score >= 0.99) return "CRITICAL";
+  if (score >= 0.95) return "HIGH";
+  if (score >= 0.85) return "MEDIUM";
   return "LOW";
+}
+
+function isTerminalReview(txn: Txn): boolean {
+  return txn.transaction_status === "COMPLETED" || ["RESOLVED", "ESCALATED"].includes(txn.workflow_status);
 }
 
 const RISK_COLOR: Record<RiskLevel, string> = {
@@ -153,7 +183,78 @@ const REASON_CODE_LABELS: Record<string, string> = {
   STRUCTURING_PATTERN:  "Mẫu cấu trúc đáng ngờ",
   HIGH_RISK_CHANNEL:    "Kênh rủi ro cao (Crypto)",
   UNUSUAL_PATTERN:      "Mẫu giao dịch bất thường",
+  HIGH_VALUE_RULE:      "Giao dịch vượt ngưỡng giá trị cao",
+  HIGH_VALUE:           "Giá trị giao dịch cao so với baseline",
+  VERY_HIGH_VALUE:      "Giá trị rất cao, cần kiểm tra nguồn tiền/đối tác",
+  EXTREME_VALUE:        "Giá trị cực lớn, vượt vùng hoạt động thông thường",
+  STRUCTURING_HEURISTIC:"Dấu hiệu chia nhỏ/gom luồng để né kiểm soát",
+  PRE_SCREEN_BLOCKED:   "Bị chặn ở bước tiền kiểm tra",
+  BLACKLIST_HIT:        "Trùng danh sách đen/sanction/watchlist",
+  R_CRYPTO_CHANNEL:     "Kênh crypto có rủi ro cao hơn FIAT",
+  R_HIGH_AMOUNT:        "Số tiền lớn",
+  R_RULE_THRESHOLD:     "Vượt ngưỡng rule-based",
 };
+
+const FEATURE_LABELS: Record<string, { label: string; explain: (value: unknown, txn: Txn) => string }> = {
+  high_risk_channel: { label: "Kênh giao dịch rủi ro", explain: (_v, txn) => `${txn.channel} được mô hình xem là kênh có xác suất gian lận/AML cao hơn kênh thông thường.` },
+  currency_risk: { label: "Rủi ro loại tiền", explain: (_v, txn) => `${txn.currency} cần kiểm tra kỹ hơn do yếu tố ngoại tệ/crypto hoặc quy đổi thanh toán.` },
+  amount_log_norm: { label: "Quy mô số tiền", explain: (_v, txn) => `Số tiền ${fmt(txn.amount)} ${txn.currency} làm tăng điểm rủi ro theo phân phối giá trị giao dịch.` },
+  amount_percentile_bank: { label: "Bất thường so với ngân hàng", explain: (v, txn) => `Giá trị/percentile ${String(v ?? "không rõ")} so với lịch sử của ${txn.counterparty_bank ?? "ngân hàng liên quan"}.` },
+  sender_zscore: { label: "Lệch hành vi bên gửi", explain: (v) => `Z-score ${String(v ?? "không rõ")} cho thấy giao dịch lệch khỏi hành vi thông thường của bên gửi.` },
+  txn_count_24h: { label: "Tần suất 24h", explain: (v) => `Có ${String(v ?? "nhiều")} giao dịch trong cửa sổ 24h, làm tăng khả năng velocity/structuring.` },
+  fan_out_ratio: { label: "Phân tán dòng tiền", explain: (v) => `Fan-out ratio ${String(v ?? "không rõ")} cho thấy dòng tiền có thể đang phân tán đến nhiều đối tượng.` },
+  bank_pair_freq: { label: "Tần suất cặp ngân hàng", explain: (v, txn) => `Cặp ngân hàng với ${txn.counterparty_bank ?? "đối tác"} có tần suất ${String(v ?? "không rõ")}, được dùng để nhận diện pattern lặp.` },
+  circular_flag: { label: "Dấu hiệu vòng tiền", explain: () => "Có tín hiệu dòng tiền vòng/circular flow, cần kiểm tra nguồn và đích tiền." },
+  is_high_value: { label: "Cờ giá trị cao", explain: (_v, txn) => `Giao dịch ${fmt(txn.amount)} ${txn.currency} vượt ngưỡng high-value của pipeline.` },
+  receiver_activity: { label: "Hoạt động bên nhận", explain: (v) => `Bên nhận có mức hoạt động ${String(v ?? "không rõ")}, ảnh hưởng đến xác suất bất thường.` },
+  sender_activity: { label: "Hoạt động bên gửi", explain: (v) => `Bên gửi có mức hoạt động ${String(v ?? "không rõ")}, được dùng để so với baseline hành vi.` },
+};
+
+function parseFeatureWeights(txn: Txn, payload: RawPayload | null): XaiFeatureWeight[] {
+  const fromXai = parseJson<XaiFeatureWeight[]>(txn.xai_feature_weights ?? null);
+  if (fromXai?.length) {
+    return fromXai
+      .filter((item) => item && typeof item.feature === "string")
+      .map((item) => ({ ...item, weight: Number(item.weight) || 0 }))
+      .sort((a, b) => Math.abs(b.weight) - Math.abs(a.weight));
+  }
+  const fallback = computeShapValues(txn, payload);
+  return SHAP_FEATURES.map((feature) => ({
+    feature: feature.key,
+    weight: fallback[feature.key],
+    value: fallback[feature.key],
+    direction: "increase_risk",
+  })).sort((a, b) => Math.abs(b.weight) - Math.abs(a.weight));
+}
+
+function riskDecisionText(level: RiskLevel): string {
+  if (level === "CRITICAL") return "CRITICAL: rủi ro rất cao, cần CFO/Compliance xử lý ngay và cân nhắc STR/SAR nếu có dấu hiệu AML.";
+  if (level === "HIGH") return "HIGH: giao dịch vượt ngưỡng CFO review; chưa nên tự động duyệt nếu chưa có giải trình nghiệp vụ.";
+  if (level === "MEDIUM") return "MEDIUM: giữ ở Finance/Compliance worklist để kiểm tra chứng từ, nguồn tiền và đối tác.";
+  return "LOW: nằm dưới ngưỡng 0.85, có thể auto-pass nếu không có rule kiểm soát bổ sung.";
+}
+
+function routingText(level: RiskLevel): string {
+  if (level === "CRITICAL" || level === "HIGH") return "Routing: chuyển CFO review / Compliance escalation.";
+  if (level === "MEDIUM") return "Routing: giữ lại Finance/Compliance để xác minh thủ công.";
+  return "Routing: auto-resolve và lưu vào giao dịch an toàn.";
+}
+
+function thresholdDistance(score: number | null, level: RiskLevel): string {
+  if (score == null) return "Chưa có điểm AI nên chưa xác định được khoảng cách ngưỡng.";
+  const next = level === "LOW" ? 0.85 : level === "MEDIUM" ? 0.95 : level === "HIGH" ? 0.99 : 1;
+  const prev = level === "CRITICAL" ? 0.99 : level === "HIGH" ? 0.95 : level === "MEDIUM" ? 0.85 : 0;
+  if (level === "CRITICAL") return `Điểm ${score.toFixed(4)} cao hơn ngưỡng CRITICAL 0.99 ${((score - 0.99) * 100).toFixed(2)} điểm %.`;
+  return `Điểm nằm trong vùng ${level}: từ ${prev.toFixed(2)} đến dưới ${next.toFixed(2)}; còn ${((next - score) * 100).toFixed(2)} điểm % tới mức cao hơn.`;
+}
+
+function featureLabel(feature: string) {
+  return FEATURE_LABELS[feature]?.label ?? feature.replace(/_/g, " ");
+}
+
+function featureExplanation(item: XaiFeatureWeight, txn: Txn) {
+  return FEATURE_LABELS[item.feature]?.explain(item.value, txn) ?? `Feature ${item.feature} đóng góp ${Math.abs(item.weight).toFixed(4)} vào quyết định của mô hình.`;
+}
 
 // ─── SHAP Detail Panel ────────────────────────────────────────────────────────
 
@@ -174,7 +275,9 @@ function ShapPanel({
   const payload = parseJson<RawPayload>(txn.raw_payload);
   const reasonCodes = parseJson<string[]>(txn.risk_reason_codes) ?? [];
   const shapValues = computeShapValues(txn, payload);
-  const maxVal = Math.max(...Object.values(shapValues), 0.01);
+  const xaiFeatures = parseFeatureWeights(txn, payload);
+  const topDrivers = xaiFeatures.filter((item) => item.direction !== "neutral" && Math.abs(item.weight) > 0).slice(0, 5);
+  const maxVal = Math.max(...xaiFeatures.map((item) => Math.abs(item.weight)), ...Object.values(shapValues), 0.01);
 
   return (
     <div className="flex flex-col h-full bg-cfo-bg1 border-l border-cfo-border overflow-hidden">
@@ -182,7 +285,7 @@ function ShapPanel({
       <div className="flex items-center justify-between px-4 py-3 border-b border-cfo-border flex-shrink-0">
         <div className="flex items-center gap-2">
           <Cpu size={14} className="text-cfo-teal" />
-          <span className="text-[12px] font-medium text-cfo-text0">Giải Thích AI (SHAP)</span>
+          <span className="text-[12px] font-medium text-cfo-text0">Giải thích rủi ro AI</span>
           <span className={cn("text-[9px] px-1.5 py-0.5 rounded-sm border ml-1", RISK_BG[lvl])}>
             {lvl}
           </span>
@@ -197,6 +300,13 @@ function ShapPanel({
       </div>
 
       <div className="flex-1 overflow-y-auto p-4 space-y-4 text-[11px]">
+        <div className={cn("rounded border p-3", RISK_BG[lvl])}>
+          <div className="text-[10px] uppercase tracking-wide opacity-80">Kết luận nghiệp vụ</div>
+          <div className="mt-1 text-[12px] font-semibold leading-relaxed">{riskDecisionText(lvl)}</div>
+          <div className="mt-2 text-[10px] leading-relaxed opacity-90">{routingText(lvl)}</div>
+          <div className="mt-1 text-[10px] leading-relaxed opacity-90">{thresholdDistance(txn.risk_score, lvl)}</div>
+        </div>
+
         {/* Transaction summary */}
         <div className="bg-cfo-bg2 rounded p-3 space-y-1.5">
           <div className="flex justify-between">
@@ -228,6 +338,10 @@ function ShapPanel({
               {txn.channel}
             </span>
           </div>
+          <div className="flex justify-between">
+            <span className="text-cfo-text2">Mô hình</span>
+            <span className="text-cfo-text1">{txn.risk_model_version ?? "unknown"}{txn.risk_is_fallback ? " · fallback" : ""}</span>
+          </div>
           {payload?.from_entity && (
             <div className="flex justify-between">
               <span className="text-cfo-text2">Từ</span>
@@ -254,6 +368,29 @@ function ShapPanel({
               </span>
             </div>
           )}
+        </div>
+
+        <div>
+          <div className="flex items-center gap-1.5 mb-2 text-cfo-text2">
+            <Info size={11} className="text-cfo-blue" />
+            <span className="text-[10px] font-medium uppercase tracking-wide">Vì sao giao dịch bị báo mức {lvl}?</span>
+          </div>
+          <div className="bg-cfo-bg2 rounded p-3 space-y-2">
+            {txn.xai_explanation_text && (
+              <div className="text-cfo-text1 leading-relaxed">{txn.xai_explanation_text}</div>
+            )}
+            <ul className="space-y-1.5">
+              {(topDrivers.length ? topDrivers : xaiFeatures.slice(0, 3)).map((item) => (
+                <li key={`${item.feature}-${item.weight}`} className="flex gap-2">
+                  <span className={cn("mt-1.5 w-1.5 h-1.5 rounded-full flex-shrink-0", item.direction === "decrease_risk" ? "bg-emerald-400" : "bg-amber-400")} />
+                  <span className="text-cfo-text2 leading-relaxed">
+                    <span className="text-cfo-text0 font-medium">{featureLabel(item.feature)}:</span>{" "}
+                    {featureExplanation(item, txn)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
         </div>
 
         {/* Risk reason codes */}
@@ -286,28 +423,29 @@ function ShapPanel({
         <div>
           <div className="flex items-center gap-1.5 mb-2 text-cfo-text2">
             <TrendingUp size={11} className="text-cfo-teal" />
-            <span className="text-[10px] font-medium uppercase tracking-wide">Trọng Số Đặc Trưng (SHAP)</span>
+            <span className="text-[10px] font-medium uppercase tracking-wide">Đặc trưng ảnh hưởng mạnh nhất</span>
           </div>
           <div className="space-y-2.5">
-            {SHAP_FEATURES.map((feat) => {
-              const val = shapValues[feat.key];
+            {xaiFeatures.slice(0, 6).map((feat) => {
+              const val = Math.abs(feat.weight);
               const pct = Math.round((val / maxVal) * 100);
+              const color = feat.direction === "decrease_risk" ? "#39d98a" : feat.direction === "neutral" ? "#64748b" : "#f5a623";
               return (
-                <div key={feat.key}>
+                <div key={feat.feature}>
                   <div className="flex justify-between text-[10px] mb-1">
-                    <span className="text-cfo-text1">{feat.label}</span>
-                    <span className="tabular-nums" style={{ color: feat.color }}>
-                      +{val.toFixed(3)}
+                    <span className="text-cfo-text1">{featureLabel(feat.feature)}</span>
+                    <span className="tabular-nums" style={{ color }}>
+                      {feat.direction === "decrease_risk" ? "-" : feat.direction === "neutral" ? "" : "+"}{val.toFixed(4)}
                     </span>
                   </div>
                   <div className="h-1.5 bg-cfo-bg2 rounded-full overflow-hidden">
                     <div
                       className="h-full rounded-full transition-all duration-500"
-                      style={{ width: `${pct}%`, backgroundColor: feat.color, opacity: 0.8 }}
+                      style={{ width: `${pct}%`, backgroundColor: color, opacity: 0.85 }}
                     />
                   </div>
                   <div className="text-[9px] text-cfo-text2 mt-0.5">
-                    Trọng số mô hình: {(feat.weight * 100).toFixed(0)}%
+                    Giá trị feature: {String(feat.value ?? "—")} · hướng: {feat.direction ?? "increase_risk"}
                   </div>
                 </div>
               );
@@ -373,9 +511,9 @@ function ShapPanel({
         {/* Model info */}
         <div className="border-t border-cfo-border pt-3 text-cfo-text2 text-[9px] space-y-0.5">
           <div>Mô hình: <span className="text-cfo-text1">V4 Stacking Ensemble (LightGBM + CatBoost + Isolation Forest)</span></div>
-          <div>Ngưỡng: CRITICAL ≥ 0.85 · HIGH ≥ 0.60 · MEDIUM ≥ 0.35</div>
+          <div>Ngưỡng AI engine: LOW &lt; 0.85 · MEDIUM ≥ 0.85 · HIGH ≥ 0.95 · CRITICAL ≥ 0.99</div>
           <div className="text-cfo-text2 italic mt-1">
-            Giải thích SHAP dựa trên đặc trưng từ payload. Xem báo cáo đầy đủ tại Explainability Report.
+            Ưu tiên XAI thật từ backend; nếu thiếu thì dùng fallback giải thích từ payload/rule để người duyệt vẫn có ngữ cảnh.
           </div>
         </div>
       </div>
@@ -386,30 +524,48 @@ function ShapPanel({
 // ─── Main Component ───────────────────────────────────────────────────────────
 
 export default function TransactionMonitorPage() {
+  const router = useRouter();
   const [data, setData] = useState<TxnsResp | null>(null);
+  const [summary, setSummary] = useState<SummaryResp | null>(null);
   const [loading, setLoading] = useState(false);
   const [lastUpdate, setLastUpdate] = useState<Date | null>(null);
   const [filterLevel, setFilterLevel] = useState<"ALL" | "CRITICAL" | "HIGH" | "MEDIUM">("ALL");
-  const [scope, setScope] = useState<MonitorScope>("IMPORTED");
+  const [scope, setScope] = useState<MonitorScope>(() => {
+    if (typeof window === "undefined") return "ALL";
+    return new URLSearchParams(window.location.search).get("scope") === "imported" ? "IMPORTED" : "ALL";
+  });
   const [selectedTxn, setSelectedTxn] = useState<Txn | null>(null);
   const [processing, setProcessing] = useState(false);
   const [toast, setToast] = useState<{ msg: string; ok: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const hasLoadedRef = useRef(false);
+  const lastRiskAlertEvent = useRealtimeStore((s) => s.lastRiskAlertEvent);
 
   const load = async () => {
-    setLoading(true);
+    if (!hasLoadedRef.current) setLoading(true);
     try {
       const params = new URLSearchParams({
-        limit: "5000",
+        limit: "500",
         offset: "0",
-        sort: scope === "IMPORTED" ? "recent" : "risk",
+        sort: "risk",
       });
+      const summaryParams = new URLSearchParams();
       if (scope === "IMPORTED") params.set("classification", "TEST_IMPORT");
-      const resp = await fetch(`/api/v1/transactions?${params}`, { cache: "no-store" });
+      if (scope === "IMPORTED") summaryParams.set("classification", "TEST_IMPORT");
+      const [resp, summaryResp] = await Promise.all([
+        fetch(`/api/v1/transactions?${params}`, { cache: "no-store" }),
+        fetch(`/api/v1/transactions/summary?${summaryParams}`, { cache: "no-store" }),
+      ]);
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      const json = (await resp.json()) as TxnsResp;
+      if (!summaryResp.ok) throw new Error(`summary HTTP ${summaryResp.status}`);
+      const [json, summaryJson] = await Promise.all([
+        resp.json() as Promise<TxnsResp>,
+        summaryResp.json() as Promise<SummaryResp>,
+      ]);
       setData(json);
+      setSummary(summaryJson);
+      hasLoadedRef.current = true;
       setLastUpdate(new Date());
       setError(null);
     } catch (e) {
@@ -429,6 +585,11 @@ export default function TransactionMonitorPage() {
   }, [scope]);
 
   useEffect(() => {
+    if (lastRiskAlertEvent) void load();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lastRiskAlertEvent?.event_id, lastRiskAlertEvent?.transaction_id]);
+
+  useEffect(() => {
     if (!selectedTxn) return;
     const fresh = data?.items.find((txn) => txn.id === selectedTxn.id);
     if (fresh && fresh !== selectedTxn) setSelectedTxn(fresh);
@@ -438,27 +599,48 @@ export default function TransactionMonitorPage() {
   const allItems = useMemo(() => data?.items ?? [], [data]);
 
   const stats = useMemo(() => {
-    let critical = 0, high = 0, medium = 0, low = 0, sumScore = 0, scored = 0;
+    if (summary) {
+      const critical = summary.risk.CRITICAL ?? 0;
+      const high = summary.risk.HIGH ?? 0;
+      const medium = summary.risk.MEDIUM ?? 0;
+      const low = summary.risk.LOW ?? 0;
+      const unscored = summary.risk.UNSCORED ?? 0;
+      return {
+        critical, high, medium, low, unscored,
+        cfoReview: summary.workflow.CFO_REVIEW ?? 0,
+        escalated: summary.workflow.ESCALATED ?? 0,
+        resolved: summary.workflow.RESOLVED ?? 0,
+        total: summary.total,
+        avgScore: summary.avg_score ?? 0,
+        flagged: critical + high,
+      };
+    }
+    let critical = 0, high = 0, medium = 0, low = 0, unscored = 0, sumScore = 0, scored = 0;
     let cfoReview = 0, escalated = 0, resolved = 0;
     for (const t of allItems) {
-      const lv = riskLevel(t.risk_score);
-      if (lv === "CRITICAL") critical++;
-      else if (lv === "HIGH") high++;
-      else if (lv === "MEDIUM") medium++;
-      else low++;
+      if (t.risk_score == null) {
+        unscored++;
+      } else {
+        const lv = riskLevel(t.risk_score);
+        if (lv === "CRITICAL") critical++;
+        else if (lv === "HIGH") high++;
+        else if (lv === "MEDIUM") medium++;
+        else low++;
+        sumScore += t.risk_score;
+        scored++;
+      }
       if (t.workflow_status === "CFO_REVIEW") cfoReview++;
       if (t.workflow_status === "ESCALATED") escalated++;
       if (t.workflow_status === "RESOLVED") resolved++;
-      if (t.risk_score != null) { sumScore += t.risk_score; scored++; }
     }
     return {
-      critical, high, medium, low,
+      critical, high, medium, low, unscored,
       cfoReview, escalated, resolved,
       total: allItems.length,
       avgScore: scored > 0 ? sumScore / scored : 0,
       flagged: critical + high,
     };
-  }, [allItems]);
+  }, [allItems, summary]);
 
   const chartData = useMemo(() => [
     { name: "CRITICAL", count: stats.critical, fill: RISK_COLOR.CRITICAL },
@@ -468,16 +650,18 @@ export default function TransactionMonitorPage() {
   ], [stats]);
 
   const channelBreakdown = useMemo(() => {
+    if (summary?.channels?.length) return summary.channels;
     const map: Record<string, number> = {};
     for (const t of allItems) {
       map[t.channel] = (map[t.channel] ?? 0) + 1;
     }
     return Object.entries(map).sort((a, b) => b[1] - a[1]).map(([name, count]) => ({ name, count }));
-  }, [allItems]);
+  }, [allItems, summary]);
 
   // ── Table: only CRITICAL / HIGH / MEDIUM (LOW excluded) ───────────────────
   const filtered = useMemo(() => {
     let rows = [...allItems]
+      .filter((t) => !isTerminalReview(t))
       .filter((t) => riskLevel(t.risk_score) !== "LOW")
       .sort((a, b) => (b.risk_score ?? 0) - (a.risk_score ?? 0));
     if (filterLevel !== "ALL") {
@@ -514,18 +698,22 @@ export default function TransactionMonitorPage() {
         const err = await resp.json().catch(() => ({}));
         throw new Error((err as { detail?: string }).detail ?? `HTTP ${resp.status}`);
       }
-      const updated = (await resp.json()) as Txn;
+      await resp.json();
       setData((prev) => prev ? {
         ...prev,
-        items: prev.items.map((t) => (t.id === id ? updated : t)),
+        total: Math.max(prev.total - 1, 0),
+        items: prev.items.filter((t) => t.id !== id),
       } : prev);
-      setSelectedTxn(updated);
+      setSelectedTxn(null);
       showToast(
         action === "APPROVE"
-          ? "Đã phê duyệt giao dịch — workflow_status: RESOLVED"
-          : "Đã từ chối — chuyển sang Compliance (ESCALATED)",
+          ? "Đã phê duyệt — chuyển sang Kho review"
+          : "Đã từ chối — chuyển sang Kho review",
         action === "APPROVE"
       );
+      window.setTimeout(() => {
+        router.push(`/executive/reviewed-transactions?action=${action}`);
+      }, 350);
     } catch (e) {
       showToast(`Lỗi: ${(e as Error).message}`, false);
     } finally {
@@ -943,4 +1131,3 @@ export default function TransactionMonitorPage() {
     </div>
   );
 }
-

@@ -10,7 +10,7 @@ from pydantic import BaseModel
 
 BankCode = Literal["VCB", "CTB", "BINANCE"]
 ResolveAction = Literal["accept", "reject", "manual"]
-ReconStatus = Literal["MATCHED", "PARTIAL", "UNMATCHED", "PENDING", "PENDING_MANUAL"]
+ReconStatus = Literal["MATCHED", "PARTIAL", "UNMATCHED", "DUPLICATE", "EXCEPTION", "RESOLVED", "PENDING", "PENDING_MANUAL"]
 
 
 class IngestResult(BaseModel):
@@ -35,6 +35,9 @@ class ReconciliationResult(BaseModel):
     match_type: ReconStatus
     difference_amount: Decimal
     difference_reason: str | None = None
+    match_reason: str | None = None
+    confidence: float | None = None
+    adjustment_journal_entry_id: UUID | None = None
     resolved_by: str | None = None
     assigned_to: str | None = None
     resolved_at: datetime | None = None

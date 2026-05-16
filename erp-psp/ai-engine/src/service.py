@@ -61,11 +61,11 @@ _W_ROUND = 0.10
 
 
 def _risk_level(score: float) -> str:
-    if score >= 0.75:
+    if score >= 0.99:
         return "CRITICAL"
-    if score >= 0.50:
+    if score >= 0.95:
         return "HIGH"
-    if score >= 0.25:
+    if score >= 0.85:
         return "MEDIUM"
     return "LOW"
 
@@ -119,14 +119,10 @@ async def score(request: RiskRequest) -> dict[str, Any]:
 
 @app.post("/predict")
 async def predict(requests: list[RiskRequest | dict[str, Any]]) -> list[dict[str, Any]]:
-    results: list[dict[str, Any]] = []
-    for item in requests:
-        payload = item if isinstance(item, dict) else item.model_dump()
-        if runtime is not None:
-            results.append(runtime.predict_transaction(payload).model_dump())
-        else:
-            results.append(_heuristic_score(payload))
-    return results
+    payloads = [item if isinstance(item, dict) else item.model_dump() for item in requests]
+    if runtime is not None:
+        return [prediction.model_dump() for prediction in runtime.predict_transactions(payloads)]
+    return [_heuristic_score(payload) for payload in payloads]
 
 
 def _heuristic_score(payload: dict[str, Any]) -> dict[str, Any]:
@@ -157,7 +153,7 @@ def _heuristic_score(payload: dict[str, Any]) -> dict[str, Any]:
                 "feature": "amount_log",
                 "weight": 0.6,
                 "value": round(features.get("amount_log", 0.0), 4),
-                "direction": "increase_risk" if risk_score >= 0.6 else "neutral",
+                "direction": "increase_risk" if risk_score >= 0.85 else "neutral",
             }
         ],
         "latency_ms": 0.0,

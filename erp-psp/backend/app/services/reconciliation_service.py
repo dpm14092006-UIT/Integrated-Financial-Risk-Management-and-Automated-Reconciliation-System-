@@ -294,6 +294,7 @@ def resolve_partial(
 
         # Tạo bút toán điều chỉnh DRAFT (cần approval, không auto-post)
         diff = _as_decimal(result.difference_amount)
+        adjustment_entry_id = None
         if diff != 0:
             # Lấy currency từ statement
             stmt_row = conn.execute(
@@ -303,7 +304,7 @@ def resolve_partial(
             currency = stmt_row[0] if stmt_row else "VND"
             entry_date = stmt_row[1] if stmt_row else date.today()
 
-            record_recon_adjustment(
+            adjustment = record_recon_adjustment(
                 conn,
                 txn_ref=str(result.id),
                 entry_date=entry_date,
@@ -312,14 +313,18 @@ def resolve_partial(
                 reason=result.difference_reason or "UNKNOWN",
                 created_by=resolved_by,
             )
+            adjustment_entry_id = adjustment.id
 
         conn.execute(
             """
             UPDATE reconciliation_results
-            SET match_type = 'MATCHED', resolved_by = ?, resolved_at = ?
+            SET match_type = 'MATCHED',
+                resolved_by = ?,
+                resolved_at = ?,
+                adjustment_journal_entry_id = COALESCE(?, adjustment_journal_entry_id)
             WHERE id = ?
             """,
-            [resolved_by, now, result_id],
+            [resolved_by, now, adjustment_entry_id, result_id],
         )
         _mark_statement(conn, result.statement_id, "MATCHED")
 
@@ -433,6 +438,8 @@ def save_result(
     difference_amount: Decimal,
     difference_reason: str | None = None,
 ) -> UUID:
+    match_reason = _match_reason(match_type, difference_reason)
+    confidence = _match_confidence(match_type)
     existing = conn.execute(
         "SELECT id FROM reconciliation_results WHERE statement_id = ?", [statement_id]
     ).fetchone()
@@ -440,10 +447,11 @@ def save_result(
         conn.execute(
             """
             UPDATE reconciliation_results
-            SET transaction_id = ?, match_type = ?, difference_amount = ?, difference_reason = ?
+            SET transaction_id = ?, match_type = ?, difference_amount = ?,
+                difference_reason = ?, match_reason = ?, confidence = ?
             WHERE id = ?
             """,
-            [transaction_id, match_type, difference_amount, difference_reason, existing[0]],
+            [transaction_id, match_type, difference_amount, difference_reason, match_reason, confidence, existing[0]],
         )
         return existing[0]
 
@@ -452,10 +460,10 @@ def save_result(
         """
         INSERT INTO reconciliation_results (
             id, transaction_id, statement_id, match_type,
-            difference_amount, difference_reason, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            difference_amount, difference_reason, match_reason, confidence, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        [result_id, transaction_id, statement_id, match_type, difference_amount, difference_reason, utcnow()],
+        [result_id, transaction_id, statement_id, match_type, difference_amount, difference_reason, match_reason, confidence, utcnow()],
     )
     return result_id
 
@@ -488,7 +496,10 @@ def list_results(
                COALESCE(t.amount, bs.amount) AS display_amount,
                COALESCE(t.currency, bs.currency) AS display_currency,
                COALESCE(t.counterparty_bank, bs.bank_code) AS display_bank,
-               bs.description AS display_description
+               bs.description AS display_description,
+               rr.match_reason,
+               rr.confidence,
+               rr.adjustment_journal_entry_id
         FROM reconciliation_results rr
         JOIN bank_statements bs ON rr.statement_id = bs.id
         LEFT JOIN transactions t ON rr.transaction_id = t.id
@@ -715,7 +726,9 @@ def _get_result(conn: duckdb.DuckDBPyConnection, result_id: UUID) -> Reconciliat
         """
         SELECT id, transaction_id, statement_id, match_type,
                difference_amount, difference_reason, resolved_by,
-               assigned_to, resolved_at, created_at
+               assigned_to, resolved_at, created_at,
+               NULL, NULL, NULL, NULL, NULL, NULL,
+               match_reason, confidence, adjustment_journal_entry_id
         FROM reconciliation_results WHERE id = ?
         """,
         [result_id],
@@ -735,6 +748,9 @@ def _row_to_result(row) -> ReconciliationResult:
             "currency": row[13],
             "bank": row[14],
             "description": row[15],
+            "match_reason": row[16],
+            "confidence": row[17],
+            "adjustment_journal_entry_id": row[18],
         }
     return ReconciliationResult(
         id=row[0], transaction_id=row[1], statement_id=row[2],
@@ -743,6 +759,29 @@ def _row_to_result(row) -> ReconciliationResult:
         assigned_to=row[7], resolved_at=row[8], created_at=row[9],
         **extra,
     )
+
+
+def _match_reason(match_type: str, difference_reason: str | None) -> str:
+    if match_type == "MATCHED":
+        return "exact_amount_currency_date"
+    if match_type == "PARTIAL":
+        return f"within_tolerance:{difference_reason or 'UNKNOWN'}"
+    if match_type == "DUPLICATE":
+        return "duplicate_statement_or_transaction"
+    if match_type == "EXCEPTION":
+        return "exception_rule"
+    return "no_runtime_match"
+
+
+def _match_confidence(match_type: str) -> float:
+    return {
+        "MATCHED": 1.0,
+        "PARTIAL": 0.72,
+        "DUPLICATE": 0.99,
+        "EXCEPTION": 0.5,
+        "PENDING_MANUAL": 0.0,
+        "UNMATCHED": 0.0,
+    }.get(match_type, 0.0)
 
 
 def _enqueue_manual(

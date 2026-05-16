@@ -132,15 +132,15 @@ function MerchantSheet({ merchant, onClose }: { merchant: HeatmapItem; onClose: 
 }
 
 function getRiskColor(score: number) {
-  if (score < 0.3) return "#E1F5EE";
-  if (score < 0.6) return "#FAEEDA";
-  if (score < 0.85) return "#FCEBEB";
+  if (score < 0.85) return "#E1F5EE";
+  if (score < 0.95) return "#FAEEDA";
+  if (score < 0.99) return "#FCEBEB";
   return "#F09595";
 }
 
 function riskLevel(score: number) {
-  if (score < 0.3) return "LOW";
-  if (score < 0.6) return "MEDIUM";
-  if (score < 0.85) return "HIGH";
+  if (score < 0.85) return "LOW";
+  if (score < 0.95) return "MEDIUM";
+  if (score < 0.99) return "HIGH";
   return "CRITICAL";
 }

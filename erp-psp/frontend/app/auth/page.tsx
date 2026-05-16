@@ -7,6 +7,7 @@ import { z } from "zod";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useForm } from "react-hook-form";
 
+import { LanguageToggle } from "../../components/layout/LanguageToggle";
 import { useAuthStore } from "../../store/auth";
 
 const schema = z.object({
@@ -52,6 +53,9 @@ export default function LoginPage() {
 
   return (
     <div className="scr dk" style={{ display: "grid", gridTemplateColumns: "520px 1fr", height: "100vh" }}>
+      <div style={{ position: "fixed", right: 24, top: 20, zIndex: 20 }}>
+        <LanguageToggle theme="auth" />
+      </div>
       <div
         style={{
           background: "var(--dk1)",

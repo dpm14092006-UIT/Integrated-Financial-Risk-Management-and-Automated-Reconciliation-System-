@@ -61,16 +61,20 @@ def _get_invoice(conn: duckdb.DuckDBPyConnection, invoice_id: UUID) -> Invoice:
     return _row_to_invoice(row)
 
 
-def create_invoice(conn: duckdb.DuckDBPyConnection, invoice: InvoiceCreate) -> Invoice:
-    invoice_id = uuid4()
-    now = utcnow()
+def _insert_invoice(
+    conn: duckdb.DuckDBPyConnection,
+    invoice_id: UUID,
+    invoice: InvoiceCreate,
+    created_at: datetime,
+    invoice_status: str,
+) -> None:
     conn.execute(
         """
         INSERT INTO invoices (
             id, merchant_id, amount, currency, due_date, description, line_items,
             status, payment_ref, paid_at, created_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, 'SENT', NULL, NULL, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)
         """,
         [
             invoice_id,
@@ -80,9 +84,23 @@ def create_invoice(conn: duckdb.DuckDBPyConnection, invoice: InvoiceCreate) -> I
             invoice.due_date,
             invoice.description,
             json.dumps(invoice.line_items, default=str),
-            now,
+            invoice_status,
+            created_at,
         ],
     )
+
+
+def create_invoice(conn: duckdb.DuckDBPyConnection, invoice: InvoiceCreate) -> Invoice:
+    invoice_id = uuid4()
+    now = utcnow()
+    invoice_status = "POSTED"
+    try:
+        _insert_invoice(conn, invoice_id, invoice, now, invoice_status)
+    except Exception as exc:
+        if "CHECK constraint failed" not in str(exc) and "Constraint Error" not in str(exc):
+            raise
+        invoice_status = "SENT"
+        _insert_invoice(conn, invoice_id, invoice, now, invoice_status)
     post_journal_entry(
         conn,
         entry_date=date.today(),
@@ -91,8 +109,8 @@ def create_invoice(conn: duckdb.DuckDBPyConnection, invoice: InvoiceCreate) -> I
         created_by="system",
         currency=invoice.currency,
         lines=[
-            JournalLineInput(account_code="131", debit=invoice.amount, memo="Merchant receivable recognized"),
-            JournalLineInput(account_code="511", credit=invoice.amount, memo="Fee revenue recognized"),
+            JournalLineInput(account_code="131", debit=invoice.amount, memo="Merchant receivable recognized", source_document_type="invoice", source_document_id=invoice_id),
+            JournalLineInput(account_code="511", credit=invoice.amount, memo="Fee revenue recognized", source_document_type="invoice", source_document_id=invoice_id),
         ],
         auto_post=True,
     )
@@ -103,7 +121,7 @@ def create_invoice(conn: duckdb.DuckDBPyConnection, invoice: InvoiceCreate) -> I
         action="CREATE",
         performed_by="system",
         field_name="status",
-        new_value="SENT",
+        new_value=invoice_status,
         reason=f"AR invoice created for merchant {invoice.merchant_id}",
     )
     return _get_invoice(conn, invoice_id)
@@ -131,7 +149,7 @@ def mark_paid(conn: duckdb.DuckDBPyConnection, invoice_id: UUID, payment_ref: st
     invoice = _get_invoice(conn, invoice_id)
     if invoice.status == "PAID":
         return invoice
-    if invoice.status not in ("DRAFT", "SENT", "OVERDUE", "PARTIAL"):
+    if invoice.status not in ("DRAFT", "POSTED", "SENT", "OVERDUE", "PARTIAL"):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Invoice cannot be marked paid in its current status")
 
     bank_account_code = _bank_account_for_currency(invoice.currency)
@@ -147,8 +165,10 @@ def mark_paid(conn: duckdb.DuckDBPyConnection, invoice_id: UUID, payment_ref: st
                 account_code=bank_account_code,
                 debit=invoice.amount,
                 memo=f"{invoice.currency} cash received",
+                source_document_type="invoice",
+                source_document_id=invoice_id,
             ),
-            JournalLineInput(account_code="131", credit=invoice.amount, memo="Merchant receivable cleared"),
+            JournalLineInput(account_code="131", credit=invoice.amount, memo="Merchant receivable cleared", source_document_type="invoice", source_document_id=invoice_id),
         ],
         auto_post=True,
     )
@@ -177,17 +197,17 @@ def get_aging_report(conn: duckdb.DuckDBPyConnection, as_of: date) -> AgingRepor
         WITH open_invoices AS (
             SELECT
                 CASE
-                    WHEN date_diff('day', due_date, CAST(? AS DATE)) <= 0 THEN 'Current'
-                    WHEN date_diff('day', due_date, CAST(? AS DATE)) BETWEEN 1 AND 30 THEN '1-30'
+                    WHEN date_diff('day', due_date, CAST(? AS DATE)) <= 30 THEN '0-30'
+                    WHEN date_diff('day', due_date, CAST(? AS DATE)) BETWEEN 1 AND 30 THEN '0-30'
                     WHEN date_diff('day', due_date, CAST(? AS DATE)) BETWEEN 31 AND 60 THEN '31-60'
                     WHEN date_diff('day', due_date, CAST(? AS DATE)) BETWEEN 61 AND 90 THEN '61-90'
-                    ELSE '>90'
+                    ELSE '90+'
                 END AS bucket,
                 COUNT(*) AS count,
                 COALESCE(SUM(amount), 0) AS total_amount
             FROM invoices
-            -- Include all open invoices in aging: DRAFT, SENT, OVERDUE (not PAID or VOID)
-            WHERE status IN ('DRAFT', 'SENT', 'OVERDUE', 'PARTIAL')
+            -- Include all open invoices in aging: DRAFT, POSTED, SENT, OVERDUE (not PAID/CANCELLED/VOID)
+            WHERE status IN ('DRAFT', 'POSTED', 'SENT', 'OVERDUE', 'PARTIAL')
             GROUP BY bucket
         )
         SELECT bucket, count, total_amount FROM open_invoices
@@ -196,11 +216,10 @@ def get_aging_report(conn: duckdb.DuckDBPyConnection, as_of: date) -> AgingRepor
     ).fetchall()
     by_label = {row[0]: (row[1], row[2]) for row in rows}
     bucket_defs = [
-        ("Current", None, 0),
-        ("1-30", 1, 30),
+        ("0-30", None, 30),
         ("31-60", 31, 60),
         ("61-90", 61, 90),
-        (">90", 91, None),
+        ("90+", 91, None),
     ]
     buckets = [
         AgingBucket(

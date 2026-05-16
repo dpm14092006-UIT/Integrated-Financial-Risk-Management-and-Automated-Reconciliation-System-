@@ -5,7 +5,7 @@ Flow:
 2. Nếu thất bại (timeout/503/network error) → rule-based fallback scoring
 3. Lưu risk_scores + xai_explanations
 4. Cập nhật transaction risk_status, risk_score, risk_reason_codes
-5. Publish RiskAlertEvent nếu score > 0.6
+5. Publish RiskAlertEvent nếu score đạt ngưỡng HIGH của AI engine
 6. Tính SLA deadline dựa trên risk level
 """
 from __future__ import annotations
@@ -23,6 +23,10 @@ import httpx
 from app.core.config import Settings, get_settings
 from app.core.events import RiskAlertEvent
 from app.services import audit_service
+
+RISK_MEDIUM_THRESHOLD = 0.85
+RISK_HIGH_THRESHOLD = 0.95
+RISK_CRITICAL_THRESHOLD = 0.99
 
 
 @dataclass(frozen=True)
@@ -57,24 +61,22 @@ def compute_sla_deadline(risk_level: str, from_dt: datetime | None = None) -> da
     return base + timedelta(hours=hours)
 
 def _replace_transaction_values(conn: duckdb.DuckDBPyConnection, txn_id: UUID, updates: dict[str, object]) -> None:
-    cursor = conn.execute("SELECT * FROM transactions WHERE id = ?", [str(txn_id)])
-    columns = [column[0] for column in cursor.description]
-    row = cursor.fetchone()
-    if not row:
+    if not conn.execute("SELECT 1 FROM transactions WHERE id = ?", [str(txn_id)]).fetchone():
+        return
+    if not updates:
         return
 
-    values = dict(zip(columns, row))
-    values.update(updates)
-
-    for k, v in values.items():
+    normalized: dict[str, object] = {}
+    for k, v in updates.items():
         if isinstance(v, datetime) and v.tzinfo is not None and type(v.tzinfo) is not timezone:
-            values[k] = v.astimezone(timezone.utc)
+            normalized[k] = v.astimezone(timezone.utc)
+        else:
+            normalized[k] = v
 
-    placeholders = ", ".join("?" for _ in columns)
-    conn.execute("DELETE FROM transactions WHERE id = ?", [str(txn_id)])
+    assignments = ", ".join(f"{column} = ?" for column in normalized)
     conn.execute(
-        f"INSERT INTO transactions ({', '.join(columns)}) VALUES ({placeholders})",
-        [values[column] for column in columns],
+        f"UPDATE transactions SET {assignments} WHERE id = ?",
+        [*normalized.values(), str(txn_id)],
     )
 
 
@@ -87,128 +89,139 @@ async def score_transaction(
     settings: Settings | None = None,
 ) -> RiskScoreResult:
     """Score một transaction. Fallback sang rule-based nếu ML engine down."""
+    results = await score_transactions_batch(conn, [txn_id], publisher, settings)
+    return results[0]
+
+
+async def score_transactions_batch(
+    conn: duckdb.DuckDBPyConnection,
+    txn_ids: list[UUID],
+    publisher,
+    settings: Settings | None = None,
+) -> list[RiskScoreResult]:
+    """Score nhiều transaction bằng một request AI engine và một lượt persist."""
+    if not txn_ids:
+        return []
+
     settings = settings or get_settings()
-    txn = _get_transaction(conn, txn_id)
+    txns_by_id = _get_transactions(conn, txn_ids)
+    txns = [txns_by_id[str(txn_id)] for txn_id in txn_ids if str(txn_id) in txns_by_id]
+    if len(txns) != len(txn_ids):
+        missing = [str(txn_id) for txn_id in txn_ids if str(txn_id) not in txns_by_id]
+        raise ValueError(f"Transaction not found: {', '.join(missing)}")
 
-    # Lấy pre_screen_result từ transaction để đưa vào reason codes
-    pre_screen_result = txn.get("pre_screen_result", "PROCEED")
-    existing_reason_codes: list[str] = _parse_reason_codes(txn.get("risk_reason_codes"))
-
-    payload: dict
     is_fallback = False
-
     try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
-            response = await client.post(
-                f"{settings.bentoml_url}/predict",
-                json=[txn],
-            )
+        timeout = httpx.Timeout(15.0, connect=2.0)
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            response = await client.post(f"{settings.bentoml_url}/predict", json=txns)
             response.raise_for_status()
-            payload = response.json()[0]
+            payloads = response.json()
+        if not isinstance(payloads, list) or len(payloads) != len(txns):
+            raise ValueError("AI engine returned mismatched batch response")
     except Exception as exc:
-        print(f"[RISK] ML engine unavailable ({exc!r}), using rule-based fallback", file=sys.stderr)
-        payload = _rule_based_score(txn, existing_reason_codes)
+        print(f"[RISK] ML engine unavailable for batch ({exc!r}), using rule-based fallback", file=sys.stderr)
+        payloads = [
+            _rule_based_score(txn, _parse_reason_codes(txn.get("risk_reason_codes")))
+            for txn in txns
+        ]
         is_fallback = True
 
-    payload = _apply_business_risk_overlay(txn, payload, existing_reason_codes)
-    score = float(payload["score"])
-    risk_level = str(payload["risk_level"])
-    reason_codes: list[str] = list(payload.get("reason_codes", []))
+    results: list[RiskScoreResult] = []
+    for txn_id, txn, raw_payload in zip(txn_ids, txns, payloads, strict=True):
+        existing_reason_codes = _parse_reason_codes(txn.get("risk_reason_codes"))
+        payload = _apply_business_risk_overlay(txn, dict(raw_payload), existing_reason_codes)
+        score = float(payload["score"])
+        risk_level = str(payload["risk_level"])
+        reason_codes: list[str] = list(payload.get("reason_codes", []))
+        for code in existing_reason_codes:
+            if code not in reason_codes:
+                reason_codes.append(code)
 
-    # Merge reason codes từ pre-screening vào ML result
-    for code in existing_reason_codes:
-        if code not in reason_codes:
-            reason_codes.append(code)
-
-    risk_id = uuid4()
-    scored_at = datetime.now(timezone.utc)
-
-    conn.execute(
-        """
-        INSERT INTO risk_scores (
-            id, transaction_id, score, ml_score, rule_score,
-            risk_level, reason_codes, model_version, is_fallback, scored_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        [
-            str(risk_id), str(txn_id), score,
-            float(payload.get("lgbm_score", 0)) if not is_fallback else None,
-            score if is_fallback else None,
-            risk_level,
-            json.dumps(reason_codes),
-            payload.get("model_version", "fallback" if is_fallback else "unknown"),
-            is_fallback, scored_at,
-        ],
-    )
-
-    conn.execute(
-        """
-        INSERT INTO xai_explanations (
-            id, risk_score_id, feature_weights, attention_masks, explanation_text, created_at
-        ) VALUES (?, ?, ?, '[]', ?, ?)
-        """,
-        [
-            str(uuid4()), str(risk_id),
-            json.dumps(payload.get("feature_weights", [])),
-            payload.get("explanation_text", "Rule-based fallback scoring." if is_fallback else "ML scoring."),
-            scored_at,
-        ],
-    )
-
-    # Tính SLA deadline
-    sla_deadline = compute_sla_deadline(risk_level, scored_at)
-
-    # Cập nhật transaction với risk results
-    _replace_transaction_values(
-        conn,
-        txn_id,
-        {
-            "risk_score": score,
-            "risk_status": _score_to_risk_status(score, risk_level),
-            "risk_reason_codes": json.dumps(reason_codes),
-            "sla_deadline": sla_deadline,
-        },
-    )
-
-    audit_service.log(
-        conn,
-        entity_type="transaction",
-        entity_id=txn_id,
-        action="UPDATE",
-        performed_by="risk_engine",
-        field_name="risk_score",
-        old_value=None,
-        new_value=f"{score:.4f} ({risk_level})" + (" [FALLBACK]" if is_fallback else ""),
-        reason=", ".join(reason_codes) if reason_codes else None,
-    )
-
-    result = RiskScoreResult(
-        id=risk_id,
-        transaction_id=txn_id,
-        score=score,
-        risk_level=risk_level,
-        model_version=payload.get("model_version", "fallback" if is_fallback else "unknown"),
-        anomaly_score=float(payload.get("anomaly_score", 0)),
-        lgbm_score=float(payload.get("lgbm_score", 0)),   # chỉ dùng trong response, không lưu riêng
-        catboost_score=float(payload.get("catboost_score", 0)),
-        feature_weights=list(payload.get("feature_weights", [])),
-        is_fallback=is_fallback,
-        reason_codes=reason_codes,
-    )
-
-    if result.score > 0.6:
-        await publisher.publish(
-            RiskAlertEvent(
-                transaction_id=str(txn_id),
-                risk_score=result.score,
-                risk_level=result.risk_level,
-                amount=Decimal(str(txn["amount"])),
-                currency=txn["currency"],
-                xai_summary=result.feature_weights[:3],
-            )
+        risk_id = uuid4()
+        scored_at = datetime.now(timezone.utc)
+        conn.execute(
+            """
+            INSERT INTO risk_scores (
+                id, transaction_id, score, ml_score, rule_score,
+                risk_level, reason_codes, model_version, is_fallback, scored_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                str(risk_id), str(txn_id), score,
+                float(payload.get("lgbm_score", 0)) if not is_fallback else None,
+                score if is_fallback else None,
+                risk_level,
+                json.dumps(reason_codes),
+                payload.get("model_version", "fallback" if is_fallback else "unknown"),
+                is_fallback, scored_at,
+            ],
+        )
+        conn.execute(
+            """
+            INSERT INTO xai_explanations (
+                id, risk_score_id, feature_weights, attention_masks, explanation_text, created_at
+            ) VALUES (?, ?, ?, '[]', ?, ?)
+            """,
+            [
+                str(uuid4()), str(risk_id),
+                json.dumps(payload.get("feature_weights", [])),
+                payload.get("explanation_text", "Rule-based fallback scoring." if is_fallback else "ML scoring."),
+                scored_at,
+            ],
         )
 
-    return result
+        _replace_transaction_values(
+            conn,
+            txn_id,
+            {
+                "risk_score": score,
+                "risk_status": _score_to_risk_status(score, risk_level),
+                **_workflow_for_risk_level(risk_level),
+                "risk_reason_codes": json.dumps(reason_codes),
+                "sla_deadline": compute_sla_deadline(risk_level, scored_at),
+            },
+        )
+        audit_service.log(
+            conn,
+            entity_type="transaction",
+            entity_id=txn_id,
+            action="UPDATE",
+            performed_by="risk_engine",
+            field_name="risk_score",
+            old_value=None,
+            new_value=f"{score:.4f} ({risk_level})" + (" [FALLBACK]" if is_fallback else ""),
+            reason=", ".join(reason_codes) if reason_codes else None,
+        )
+
+        result = RiskScoreResult(
+            id=risk_id,
+            transaction_id=txn_id,
+            score=score,
+            risk_level=risk_level,
+            model_version=payload.get("model_version", "fallback" if is_fallback else "unknown"),
+            anomaly_score=float(payload.get("anomaly_score", 0)),
+            lgbm_score=float(payload.get("lgbm_score", 0)),
+            catboost_score=float(payload.get("catboost_score", 0)),
+            feature_weights=list(payload.get("feature_weights", [])),
+            is_fallback=is_fallback,
+            reason_codes=reason_codes,
+        )
+        results.append(result)
+
+        if result.score >= RISK_HIGH_THRESHOLD:
+            await publisher.publish(
+                RiskAlertEvent(
+                    transaction_id=str(txn_id),
+                    risk_score=result.score,
+                    risk_level=result.risk_level,
+                    amount=Decimal(str(txn["amount"])),
+                    currency=txn["currency"],
+                    xai_summary=result.feature_weights[:3],
+                )
+            )
+
+    return results
 
 
 # ── RULE-BASED FALLBACK ───────────────────────────────────────────────────────
@@ -239,17 +252,17 @@ def _rule_based_score(txn: dict, existing_codes: list[str]) -> dict:
 
     # High value alert từ pre-screen
     if "HIGH_VALUE_ALERT" in existing_codes:
-        score = max(score, 0.45)
+        score = max(score, RISK_MEDIUM_THRESHOLD)
         if "HIGH_VALUE_RULE" not in reason_codes:
             reason_codes.append("HIGH_VALUE_RULE")
 
     # Velocity flags
     if "VELOCITY_1H_HIGH" in existing_codes:
-        score = max(score, 0.60)
+        score = max(score, RISK_HIGH_THRESHOLD)
     if "VELOCITY_24H_HIGH" in existing_codes:
-        score = max(score, 0.50)
+        score = max(score, RISK_MEDIUM_THRESHOLD)
     if "ROUND_AMOUNT_ALERT" in existing_codes:
-        score = max(score, 0.35)
+        score = max(score, RISK_MEDIUM_THRESHOLD)
         if "STRUCTURING_HEURISTIC" not in reason_codes:
             reason_codes.append("STRUCTURING_HEURISTIC")
 
@@ -257,17 +270,23 @@ def _rule_based_score(txn: dict, existing_codes: list[str]) -> dict:
     amount = float(txn.get("amount", 0))
     currency = txn.get("currency", "VND")
     if currency == "VND":
-        if amount >= 5_000_000_000:      # ≥ 5 tỷ
-            score = max(score, 0.70)
+        if amount >= 20_000_000_000:
+            score = max(score, RISK_CRITICAL_THRESHOLD)
+            if "EXTREME_VALUE" not in reason_codes:
+                reason_codes.append("EXTREME_VALUE")
+        elif amount >= 10_000_000_000:
+            score = max(score, RISK_HIGH_THRESHOLD)
             if "VERY_HIGH_VALUE" not in reason_codes:
                 reason_codes.append("VERY_HIGH_VALUE")
-        elif amount >= 1_000_000_000:    # ≥ 1 tỷ
-            score = max(score, 0.45)
+        elif amount >= 1_000_000_000:
+            score = max(score, RISK_MEDIUM_THRESHOLD)
+            if "HIGH_VALUE" not in reason_codes:
+                reason_codes.append("HIGH_VALUE")
 
     # Channel risk
     channel = txn.get("channel", "")
     if channel in ("CRYPTO", "SWIFT"):
-        score = max(score, 0.35)
+        score = max(score, RISK_MEDIUM_THRESHOLD)
         if "HIGH_RISK_CHANNEL" not in reason_codes:
             reason_codes.append("HIGH_RISK_CHANNEL")
 
@@ -323,36 +342,38 @@ def _apply_business_risk_overlay(txn: dict, payload: dict, existing_codes: list[
         "SANCTIONS_HIT",
     }
     if any(code in critical_codes for code in existing_codes) or scenario in {"SANCTIONS_HIT", "BLACKLIST_HIT"}:
-        raise_to(0.92, "SANCTIONS_OR_BLACKLIST")
+        raise_to(RISK_CRITICAL_THRESHOLD, "SANCTIONS_OR_BLACKLIST")
 
     if currency == "VND":
-        if amount >= 10_000_000_000:
-            raise_to(0.88, "EXTREME_VALUE_VND")
+        if amount >= 20_000_000_000:
+            raise_to(RISK_CRITICAL_THRESHOLD, "EXTREME_VALUE_VND")
+        elif amount >= 10_000_000_000:
+            raise_to(RISK_HIGH_THRESHOLD, "VERY_HIGH_VALUE_VND")
         elif amount >= 5_000_000_000:
-            raise_to(0.72, "VERY_HIGH_VALUE_VND")
+            raise_to(RISK_MEDIUM_THRESHOLD, "HIGH_VALUE_VND")
         elif amount >= 1_000_000_000:
-            raise_to(0.45, "HIGH_VALUE_VND")
+            raise_to(RISK_MEDIUM_THRESHOLD, "HIGH_VALUE_VND")
     else:
         if amount >= 250_000:
-            raise_to(0.88, "EXTREME_VALUE_FX")
+            raise_to(RISK_HIGH_THRESHOLD, "EXTREME_VALUE_FX")
         elif amount >= 100_000:
-            raise_to(0.68, "HIGH_VALUE_FX")
+            raise_to(RISK_MEDIUM_THRESHOLD, "HIGH_VALUE_FX")
 
     if channel == "CRYPTO" and is_cross_border:
-        raise_to(0.86, "CRYPTO_CROSS_BORDER")
+        raise_to(RISK_HIGH_THRESHOLD, "CRYPTO_CROSS_BORDER")
     elif channel == "CRYPTO":
-        raise_to(0.55, "HIGH_RISK_CHANNEL")
+        raise_to(RISK_MEDIUM_THRESHOLD, "HIGH_RISK_CHANNEL")
 
     if fan_out_ratio >= 0.75:
-        raise_to(0.82, "FAN_OUT_PATTERN")
+        raise_to(RISK_HIGH_THRESHOLD, "FAN_OUT_PATTERN")
     elif fan_out_ratio >= 0.55:
-        raise_to(0.62, "ELEVATED_FAN_OUT")
+        raise_to(RISK_MEDIUM_THRESHOLD, "ELEVATED_FAN_OUT")
 
     if bank_pair_freq >= 8:
-        raise_to(0.66, "UNUSUAL_BANK_PAIR_FREQUENCY")
+        raise_to(RISK_MEDIUM_THRESHOLD, "UNUSUAL_BANK_PAIR_FREQUENCY")
 
     if scenario in {"ROUND_AMOUNT", "UNUSUAL_TIME"}:
-        raise_to(0.38, f"SCENARIO_{scenario}")
+        raise_to(RISK_MEDIUM_THRESHOLD, f"SCENARIO_{scenario}")
 
     adjusted["score"] = round(score, 4)
     adjusted["risk_level"] = _score_to_risk_level(score)
@@ -363,33 +384,46 @@ def _apply_business_risk_overlay(txn: dict, payload: dict, existing_codes: list[
 # ── PRIVATE HELPERS ───────────────────────────────────────────────────────────
 
 def _get_transaction(conn: duckdb.DuckDBPyConnection, txn_id: UUID) -> dict:
-    row = conn.execute(
-        """
+    txns = _get_transactions(conn, [txn_id])
+    txn = txns.get(str(txn_id))
+    if txn is None:
+        raise ValueError(f"Transaction not found: {txn_id}")
+    return txn
+
+
+def _get_transactions(conn: duckdb.DuckDBPyConnection, txn_ids: list[UUID]) -> dict[str, dict]:
+    if not txn_ids:
+        return {}
+    placeholders = ", ".join("?" for _ in txn_ids)
+    rows = conn.execute(
+        f"""
         SELECT id, txn_ref, txn_date, amount, currency, channel, direction,
                counterparty_bank, counterparty_account, raw_payload,
                pre_screen_result, risk_reason_codes, merchant_code
         FROM transactions
-        WHERE id = ?
-        """,
-        [str(txn_id)],
-    ).fetchone()
-    if row is None:
-        raise ValueError(f"Transaction not found: {txn_id}")
-    return {
-        "transaction_id": str(row[0]),
-        "txn_ref":             row[1],
-        "txn_date":            row[2].isoformat() if hasattr(row[2], "isoformat") else str(row[2]),
-        "amount":              float(row[3]),
-        "currency":            row[4],
-        "channel":             row[5],
-        "direction":           row[6],
-        "counterparty_bank":   row[7],
-        "counterparty_account":row[8],
-        "raw_payload":         row[9],
-        "pre_screen_result":   row[10] or "PROCEED",
-        "risk_reason_codes":   row[11],
-        "merchant_code":       row[12],
-    }
+        WHERE id IN ({placeholders})
+        """
+        ,
+        [str(txn_id) for txn_id in txn_ids],
+    ).fetchall()
+    txns: dict[str, dict] = {}
+    for row in rows:
+        txns[str(row[0])] = {
+            "transaction_id": str(row[0]),
+            "txn_ref":             row[1],
+            "txn_date":            row[2].isoformat() if hasattr(row[2], "isoformat") else str(row[2]),
+            "amount":              float(row[3]),
+            "currency":            row[4],
+            "channel":             row[5],
+            "direction":           row[6],
+            "counterparty_bank":   row[7],
+            "counterparty_account":row[8],
+            "raw_payload":         row[9],
+            "pre_screen_result":   row[10] or "PROCEED",
+            "risk_reason_codes":   row[11],
+            "merchant_code":       row[12],
+        }
+    return txns
 
 
 def _parse_reason_codes(raw: str | None) -> list[str]:
@@ -420,11 +454,11 @@ def _as_float(value: object) -> float:
 
 
 def _score_to_risk_level(score: float) -> str:
-    if score >= 0.85:
+    if score >= RISK_CRITICAL_THRESHOLD:
         return "CRITICAL"
-    if score >= 0.60:
+    if score >= RISK_HIGH_THRESHOLD:
         return "HIGH"
-    if score >= 0.35:
+    if score >= RISK_MEDIUM_THRESHOLD:
         return "MEDIUM"
     return "LOW"
 
@@ -439,4 +473,25 @@ def _score_to_risk_status(score: float, risk_level: str) -> str:
         "LOW":      "SCORED",
     }
     return mapping.get(level, "SCORED")
+
+
+def _workflow_for_risk_level(risk_level: str) -> dict[str, str]:
+    level = risk_level.upper()
+    if level == "LOW":
+        return {
+            "transaction_status": "COMPLETED",
+            "workflow_status": "RESOLVED",
+            "compliance_status": "NOT_APPLICABLE",
+        }
+    if level == "MEDIUM":
+        return {
+            "transaction_status": "ON_HOLD",
+            "workflow_status": "IN_WORKLIST",
+            "compliance_status": "NOT_APPLICABLE",
+        }
+    return {
+        "transaction_status": "ON_HOLD",
+        "workflow_status": "CFO_REVIEW",
+        "compliance_status": "FLAGGED",
+    }
 

@@ -4,7 +4,7 @@ from typing import Annotated, Optional
 from uuid import UUID
 
 import duckdb
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, Field
 
 from app.core.dependencies import get_db, get_event_publisher
@@ -18,6 +18,8 @@ from app.schemas.ledger import (
     BlacklistEntryCreate,
     CashFlowStatement,
     FiscalPeriod,
+    FiscalPeriodCloseRequest,
+    FiscalPeriodCloseResult,
     FiscalPeriodUnlockRequest,
     IncomeStatement,
     JournalApproveRequest,
@@ -26,13 +28,16 @@ from app.schemas.ledger import (
     JournalEntryDraftCreate,
     JournalRejectRequest,
     JournalReverseRequest,
+    ReportDrilldown,
     SubledgerReconciliation,
     TrialBalance,
+    VASReportPackage,
 )
 from app.services import audit_service
 from app.services.fx_service import get_fx_rate, run_fx_revaluation, upsert_fx_rate
 from app.services.ledger_service import (
     approve_journal,
+    close_fiscal_period,
     create_draft,
     create_reversing_entry,
     get_account_statement,
@@ -41,7 +46,9 @@ from app.services.ledger_service import (
     get_balance_sheet,
     get_cash_flow_statement,
     get_income_statement,
+    get_report_drilldown,
     get_trial_balance,
+    get_vas_report_package,
     lock_fiscal_period,
     post_journal_entry,
     publish_journal_posted_if_large,
@@ -50,6 +57,19 @@ from app.services.ledger_service import (
 )
 
 router = APIRouter(tags=["ledger"])
+
+
+def _csv_response(filename: str, rows: list[list[object]]) -> Response:
+    def esc(value: object) -> str:
+        text = "" if value is None else str(value)
+        return '"' + text.replace('"', '""') + '"'
+
+    body = "\ufeff" + "\n".join(",".join(esc(cell) for cell in row) for row in rows)
+    return Response(
+        content=body,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 # ── JOURNAL ENTRIES ───────────────────────────────────────────────────────────
@@ -70,9 +90,13 @@ async def create_draft_journal(
     # Build full create object với created_by từ JWT
     entry_data = _JECreate(
         entry_date=payload.entry_date,
+        document_date=payload.document_date,
+        posting_date=payload.posting_date,
         reference=payload.reference,
         description=payload.description,
         created_by=current_user["sub"],
+        company_code=payload.company_code,
+        business_area=payload.business_area,
         lines=payload.lines,
     )
     return create_draft(conn, entry_data, created_by=current_user["sub"])
@@ -109,7 +133,13 @@ async def approve_journal_entry(
     current_user: Annotated[dict, Depends(get_current_user)],
 ):
     try:
-        entry = approve_journal(conn, entry_id, approved_by=current_user["sub"], reason=payload.reason)
+        entry = approve_journal(
+            conn,
+            entry_id,
+            approved_by=current_user["sub"],
+            approver_role=current_user.get("role"),
+            reason=payload.reason,
+        )
     except PermissionError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except ValueError as exc:
@@ -199,7 +229,7 @@ async def list_journal_entries(
                e.status, e.posting_date, e.fiscal_period_id,
                e.approved_by, e.approved_at, e.rejected_by, e.rejection_reason,
                e.approval_level_required, e.is_reversing, e.original_entry_id,
-               e.created_at
+               e.created_at, e.document_date, e.company_code, e.business_area
         FROM journal_entries e
         {where}
         ORDER BY e.entry_date DESC, e.created_at DESC
@@ -232,7 +262,9 @@ async def list_journal_entries(
             approved_by=r[8], approved_at=r[9], rejected_by=r[10],
             rejection_reason=r[11], approval_level_required=r[12],
             is_reversing=bool(r[13]), original_entry_id=r[14],
-            created_at=r[15], lines=lines,
+            created_at=r[15], document_date=r[16],
+            company_code=r[17] or "PSP_VN", business_area=r[18] or "PAYMENTS",
+            lines=lines,
         ))
     return result
 
@@ -308,6 +340,54 @@ async def read_cash_flow(
 
 
 @router.get(
+    "/reports/vas-package",
+    response_model=VASReportPackage,
+    dependencies=[Depends(require_role(Role.CFO, Role.FINANCE, Role.CHIEF_ACCOUNTANT))],
+    summary="VAS report package cho fintech/PSP: TB, B/S, P/L, C/F và mapping tài khoản VAS",
+)
+async def read_vas_report_package(
+    conn: Annotated[duckdb.DuckDBPyConnection, Depends(get_db)],
+    from_date: date = Query(...),
+    to_date: date = Query(...),
+    currency: str = Query(default="VND"),
+    company_code: str = Query(default="PSP_VN"),
+):
+    return get_vas_report_package(
+        conn,
+        from_date=from_date,
+        to_date=to_date,
+        currency=currency,
+        company_code=company_code,
+    )
+
+
+@router.get(
+    "/reports/{report_name}/drilldown",
+    response_model=ReportDrilldown,
+    dependencies=[Depends(require_role(Role.CFO, Role.FINANCE, Role.CHIEF_ACCOUNTANT, Role.COMPLIANCE))],
+    summary="Drill-down từ báo cáo tài chính về journal line và source transaction/invoice/bill/reconciliation",
+)
+async def read_report_drilldown(
+    report_name: str,
+    conn: Annotated[duckdb.DuckDBPyConnection, Depends(get_db)],
+    from_date: date = Query(...),
+    to_date: date = Query(...),
+    currency: str = Query(default="VND"),
+    account_code: Optional[str] = Query(None),
+    limit: int = Query(500, ge=1, le=2000),
+):
+    return get_report_drilldown(
+        conn,
+        report_name=report_name,
+        from_date=from_date,
+        to_date=to_date,
+        currency=currency,
+        account_code=account_code,
+        limit=limit,
+    )
+
+
+@router.get(
     "/reports/ar-gl-reconciliation",
     response_model=SubledgerReconciliation,
     dependencies=[Depends(require_role(Role.CFO, Role.FINANCE, Role.CHIEF_ACCOUNTANT))],
@@ -331,6 +411,74 @@ async def read_ap_gl_reconciliation(
     currency: str = Query(default="VND"),
 ):
     return get_ap_gl_reconciliation(conn, as_of=as_of, currency=currency)
+
+
+@router.get(
+    "/reports/{report_name}/export.csv",
+    response_class=Response,
+    dependencies=[Depends(require_role(Role.CFO, Role.FINANCE, Role.CHIEF_ACCOUNTANT))],
+)
+async def export_financial_report_csv(
+    report_name: str,
+    conn: Annotated[duckdb.DuckDBPyConnection, Depends(get_db)],
+    as_of: Optional[date] = Query(None),
+    from_date: Optional[date] = Query(None),
+    to_date: Optional[date] = Query(None),
+    currency: str = Query(default="VND"),
+):
+    if report_name == "trial-balance":
+        if not as_of:
+            raise HTTPException(status_code=400, detail="as_of is required")
+        report = get_trial_balance(conn, as_of=as_of, currency=currency)
+        rows = [["code", "name", "account_type", "total_debit", "total_credit", "net_balance"]]
+        rows += [[r.code, r.name, r.account_type, r.total_debit, r.total_credit, r.net_balance] for r in report.rows]
+        rows.append(["TOTAL", "", "", report.total_debit, report.total_credit, "BALANCED" if report.is_balanced else "DIFFERENCE"])
+        return _csv_response(f"trial-balance-{as_of}.csv", rows)
+    if report_name == "balance-sheet":
+        if not as_of:
+            raise HTTPException(status_code=400, detail="as_of is required")
+        report = get_balance_sheet(conn, as_of=as_of, currency=currency)
+        rows = [["section", "code", "label", "amount"]]
+        rows += [["ASSET", r.code, r.label, r.amount] for r in report.assets]
+        rows += [["LIABILITY", r.code, r.label, r.amount] for r in report.liabilities]
+        rows += [["EQUITY", r.code, r.label, r.amount] for r in report.equity]
+        rows.append(["CHECK", "", "Assets = Liabilities + Equity", report.accounting_equation_balanced])
+        return _csv_response(f"balance-sheet-{as_of}.csv", rows)
+    if report_name == "income-statement":
+        if not from_date or not to_date:
+            raise HTTPException(status_code=400, detail="from_date and to_date are required")
+        report = get_income_statement(conn, from_date=from_date, to_date=to_date, currency=currency)
+        rows = [["section", "code", "label", "amount"]]
+        rows += [["REVENUE", r.code, r.label, r.amount] for r in report.revenue]
+        rows += [["EXPENSE", r.code, r.label, r.amount] for r in report.expenses]
+        rows.append(["NET_INCOME", "", "Revenue - Expenses", report.net_income])
+        return _csv_response(f"income-statement-{from_date}-{to_date}.csv", rows)
+    if report_name == "cash-flow":
+        if not from_date or not to_date:
+            raise HTTPException(status_code=400, detail="from_date and to_date are required")
+        report = get_cash_flow_statement(conn, from_date=from_date, to_date=to_date, currency=currency)
+        rows = [["section", "code", "label", "amount"]]
+        rows += [["OPERATING", r.code, r.label, r.amount] for r in report.operating]
+        rows += [["INVESTING", r.code, r.label, r.amount] for r in report.investing]
+        rows += [["FINANCING", r.code, r.label, r.amount] for r in report.financing]
+        rows.append(["NET_CASH_FLOW", "", "Operating + Investing + Financing", report.net_cash_flow])
+        return _csv_response(f"cash-flow-{from_date}-{to_date}.csv", rows)
+    if report_name == "vas-package":
+        if not from_date or not to_date:
+            raise HTTPException(status_code=400, detail="from_date and to_date are required")
+        report = get_vas_report_package(conn, from_date=from_date, to_date=to_date, currency=currency)
+        rows = [["section", "code", "label", "account_type", "amount", "vas_code", "vas_label"]]
+        mapping_by_code = {m.account_code: m for m in report.mappings}
+        rows += [
+            ["TRIAL_BALANCE", r.code, r.name, r.account_type, r.net_balance, mapping_by_code.get(r.code).vas_code if mapping_by_code.get(r.code) else "", mapping_by_code.get(r.code).vas_label if mapping_by_code.get(r.code) else ""]
+            for r in report.trial_balance.rows
+        ]
+        rows.append(["CONTROL", "TB_BALANCED", "Trial Balance balanced", "", report.controls["trial_balance_balanced"], "", ""])
+        rows.append(["CONTROL", "BS_EQUATION", "Assets = Liabilities + Equity", "", report.controls["accounting_equation_balanced"], "", ""])
+        rows.append(["CONTROL", "NET_INCOME", "Revenue - Expenses", "", report.income_statement.net_income, "", ""])
+        rows.append(["CONTROL", "NET_CASH_FLOW", "Operating + Investing + Financing", "", report.cash_flow.net_cash_flow, "", ""])
+        return _csv_response(f"vas-package-{from_date}-{to_date}.csv", rows)
+    raise HTTPException(status_code=404, detail="Unsupported report_name")
 
 
 # ── FISCAL PERIODS ────────────────────────────────────────────────────────────
@@ -374,6 +522,30 @@ async def lock_period(
 ):
     try:
         return lock_fiscal_period(conn, period_name, locked_by=current_user["sub"])
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.post(
+    "/fiscal-periods/{period_name}/close",
+    response_model=FiscalPeriodCloseResult,
+    dependencies=[Depends(require_role(Role.CFO, Role.CHIEF_ACCOUNTANT, Role.ADMIN))],
+    summary="Period closing: chạy checklist kế toán rồi lock kỳ",
+)
+async def close_period(
+    period_name: str,
+    payload: FiscalPeriodCloseRequest,
+    conn: Annotated[duckdb.DuckDBPyConnection, Depends(get_db)],
+    current_user: Annotated[dict, Depends(get_current_user)],
+):
+    try:
+        return close_fiscal_period(
+            conn,
+            period_name,
+            closed_by=current_user["sub"],
+            reason=payload.reason,
+            force=payload.force,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
@@ -531,6 +703,35 @@ async def deactivate_blacklist_entry(
 
 
 # ── AUDIT TRAIL ───────────────────────────────────────────────────────────────
+
+@router.get(
+    "/audit-trail",
+    response_model=list[AuditTrailRow],
+    dependencies=[Depends(require_role(Role.COMPLIANCE, Role.CFO, Role.ADMIN, Role.CHIEF_ACCOUNTANT))],
+    summary="Search immutable audit trail",
+)
+async def search_audit_trail(
+    conn: Annotated[duckdb.DuckDBPyConnection, Depends(get_db)],
+    entity_type: Optional[str] = Query(None),
+    entity_id: Optional[str] = Query(None),
+    performed_by: Optional[str] = Query(None),
+    action: Optional[str] = Query(None),
+    from_date: Optional[str] = Query(None),
+    to_date: Optional[str] = Query(None),
+    limit: int = Query(200, ge=1, le=1000),
+):
+    rows = audit_service.search_trail(
+        conn,
+        entity_type=entity_type,
+        entity_id=entity_id,
+        performed_by=performed_by,
+        action=action,
+        from_date=from_date,
+        to_date=to_date,
+        limit=limit,
+    )
+    return [AuditTrailRow(**r) for r in rows]
+
 
 @router.get(
     "/audit-trail/{entity_type}/{entity_id}",

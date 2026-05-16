@@ -105,6 +105,8 @@ def create_all_tables(conn: duckdb.DuckDBPyConnection) -> None:
         )
         """,
         "COMMENT ON TABLE accounts IS 'Chart of accounts. normal_balance: ASSET/EXPENSE = DEBIT, LIABILITY/EQUITY/REVENUE = CREDIT.'",
+        "ALTER TABLE accounts ADD COLUMN IF NOT EXISTS cash_flow_section VARCHAR(20)",
+        "COMMENT ON COLUMN accounts.cash_flow_section IS 'VAS B03-DN classification: OPERATING / INVESTING / FINANCING / NONE. NULL → suy luận từ account_type và code prefix.'",
 
         # ── FISCAL PERIODS ────────────────────────────────────────────────────
         """
@@ -582,6 +584,115 @@ def create_all_tables(conn: duckdb.DuckDBPyConnection) -> None:
             UNIQUE(asset_id, period_name)
         )
         """,
+        # ── CLIENT (SAP multi-tenancy top of org hierarchy) ──────────────────
+        """
+        CREATE TABLE IF NOT EXISTS clients (
+            code VARCHAR(20) PRIMARY KEY,
+            name VARCHAR NOT NULL,
+            country VARCHAR(2) NOT NULL DEFAULT 'VN',
+            is_production BOOLEAN NOT NULL DEFAULT TRUE,
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+        "COMMENT ON TABLE clients IS 'SAP Client = top of organizational hierarchy. 1 Client → many Company Codes. Mỗi client là 1 independent environment trong system.'",
+        # Company codes belong to a client
+        "ALTER TABLE company_codes ADD COLUMN IF NOT EXISTS client_code VARCHAR(20) DEFAULT 'CLIENT_PSP'",
+
+        # ── FISCAL YEAR VARIANTS ─────────────────────────────────────────────
+        """
+        CREATE TABLE IF NOT EXISTS fiscal_year_variants (
+            code VARCHAR(10) PRIMARY KEY,
+            name VARCHAR NOT NULL,
+            start_month INTEGER NOT NULL CHECK (start_month BETWEEN 1 AND 12),
+            number_of_periods INTEGER NOT NULL DEFAULT 12,
+            has_special_periods BOOLEAN NOT NULL DEFAULT FALSE,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+        "COMMENT ON TABLE fiscal_year_variants IS 'SAP fiscal year variant. K4=calendar (Jan-Dec), V3=Apr-Mar, V6=Jul-Jun, V9=Oct-Sep.'",
+
+        # Tag fiscal_periods với variant để biết kỳ thuộc fiscal year variant nào
+        "ALTER TABLE fiscal_periods ADD COLUMN IF NOT EXISTS variant_code VARCHAR(10) DEFAULT 'K4'",
+        "ALTER TABLE fiscal_periods ADD COLUMN IF NOT EXISTS period_number INTEGER",
+        "ALTER TABLE fiscal_periods ADD COLUMN IF NOT EXISTS fiscal_year INTEGER",
+        # Company code chọn variant nào
+        "ALTER TABLE company_codes ADD COLUMN IF NOT EXISTS fiscal_year_variant VARCHAR(10) DEFAULT 'K4'",
+
+        # ── CONTROLLING AREA / OPERATING CONCERN (CO module) ─────────────────
+        """
+        CREATE TABLE IF NOT EXISTS operating_concerns (
+            code VARCHAR(20) PRIMARY KEY,
+            name VARCHAR NOT NULL,
+            currency VARCHAR NOT NULL DEFAULT 'VND',
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+        "COMMENT ON TABLE operating_concerns IS 'SAP CO-PA Operating Concern. Đại diện cho 1 thị trường có cấu trúc đồng nhất.'",
+        """
+        CREATE TABLE IF NOT EXISTS controlling_areas (
+            code VARCHAR(20) PRIMARY KEY,
+            name VARCHAR NOT NULL,
+            currency VARCHAR NOT NULL DEFAULT 'VND',
+            fiscal_year_variant VARCHAR(10) NOT NULL DEFAULT 'K4',
+            chart_of_accounts VARCHAR(20) NOT NULL DEFAULT 'PSP_COA',
+            operating_concern VARCHAR(20),
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+        "COMMENT ON TABLE controlling_areas IS 'SAP CO Controlling Area. Đơn vị self-contained quản lý revenue/expense. 1 CA có thể chứa nhiều Company Code.'",
+        # Gán Controlling Area cho Company Code
+        "ALTER TABLE company_codes ADD COLUMN IF NOT EXISTS controlling_area VARCHAR(20) DEFAULT 'CA_PSP'",
+        # CO objects (đã có cost_centers/profit_centers/internal_orders) cần biết thuộc CA nào
+        "ALTER TABLE cost_centers ADD COLUMN IF NOT EXISTS controlling_area VARCHAR(20) DEFAULT 'CA_PSP'",
+        "ALTER TABLE profit_centers ADD COLUMN IF NOT EXISTS controlling_area VARCHAR(20) DEFAULT 'CA_PSP'",
+        "ALTER TABLE internal_orders ADD COLUMN IF NOT EXISTS controlling_area VARCHAR(20) DEFAULT 'CA_PSP'",
+
+        # ── COST ELEMENTS (CO module) ────────────────────────────────────────
+        """
+        CREATE TABLE IF NOT EXISTS cost_elements (
+            code VARCHAR(20) PRIMARY KEY,
+            name VARCHAR NOT NULL,
+            cost_element_type VARCHAR(20) NOT NULL CHECK (cost_element_type IN ('PRIMARY', 'SECONDARY')),
+            category VARCHAR(40) NOT NULL,
+            gl_account_code VARCHAR(20),
+            controlling_area VARCHAR(20) NOT NULL DEFAULT 'CA_PSP',
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+        "COMMENT ON TABLE cost_elements IS 'CO cost element master. PRIMARY = mapped to GL expense/revenue accounts. SECONDARY = used only in CO for allocation/assessment. Category 01=Primary cost, 11=Revenue, 42=Assessment, 43=Distribution.'",
+        "CREATE INDEX IF NOT EXISTS idx_cost_elements_type ON cost_elements (cost_element_type)",
+
+        # ── STATISTICAL KEY FIGURES (CO) ─────────────────────────────────────
+        """
+        CREATE TABLE IF NOT EXISTS statistical_key_figures (
+            code VARCHAR(20) PRIMARY KEY,
+            name VARCHAR NOT NULL,
+            unit_of_measure VARCHAR(20) NOT NULL,
+            category VARCHAR(20) NOT NULL CHECK (category IN ('FIXED', 'TOTAL')),
+            controlling_area VARCHAR(20) NOT NULL DEFAULT 'CA_PSP',
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+        "COMMENT ON TABLE statistical_key_figures IS 'SAP CO SKF master. FIXED = giá trị giữ qua các kỳ (headcount, area). TOTAL = giá trị reset mỗi kỳ (transaction volume).'",
+        """
+        CREATE TABLE IF NOT EXISTS skf_values (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            skf_code VARCHAR(20) NOT NULL,
+            cost_center_code VARCHAR(40) NOT NULL,
+            period_name VARCHAR NOT NULL,
+            value DECIMAL(38, 6) NOT NULL,
+            posted_by VARCHAR NOT NULL,
+            posted_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(skf_code, cost_center_code, period_name)
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_skf_values_period ON skf_values (period_name)",
+        "CREATE INDEX IF NOT EXISTS idx_skf_values_cc ON skf_values (cost_center_code)",
         """
         CREATE TABLE IF NOT EXISTS cost_allocation_rules (
             id UUID PRIMARY KEY DEFAULT uuid(),
@@ -593,6 +704,7 @@ def create_all_tables(conn: duckdb.DuckDBPyConnection) -> None:
             allocation_value DECIMAL(38, 6) NOT NULL,
             cost_element_account_code VARCHAR(20) NOT NULL DEFAULT '642',
             secondary_cost_element_code VARCHAR(20) NOT NULL DEFAULT '943',
+            cycle_type VARCHAR(20) NOT NULL DEFAULT 'DISTRIBUTION' CHECK (cycle_type IN ('DISTRIBUTION', 'ASSESSMENT')),
             is_active BOOLEAN NOT NULL DEFAULT TRUE,
             created_by VARCHAR NOT NULL,
             created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
