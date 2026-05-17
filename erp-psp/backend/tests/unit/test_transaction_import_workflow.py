@@ -77,11 +77,20 @@ async def test_import_csv_scores_and_routes_each_ai_risk_tier(monkeypatch: pytes
         ]
     )
 
-    result = await transactions_api.import_transactions_csv(
-        file=_csv_upload(csv_text),
+    upload = _csv_upload(csv_text)
+    raw = await upload.read()
+    import_batch_id = "TESTBATCH001"
+    frame, parquet_path = transactions_api._stage_csv_import_as_parquet(raw, upload.filename, import_batch_id)
+
+    result = await transactions_api._process_transaction_import_frame(
         conn=conn,
+        file_name=upload.filename,
+        import_batch_id=import_batch_id,
+        parquet_path=parquet_path,
+        frame=frame,
         publisher=SimpleNamespace(),
-        current_user={"sub": "finance@psp.vn", "role": "FINANCE"},
+        settings=SimpleNamespace(),
+        performed_by="finance@psp.vn",
     )
 
     assert result.imported == 4
@@ -154,6 +163,41 @@ def test_transaction_id_values_remain_uuid_compatible_after_import_helpers() -> 
     conn = _conn()
     transaction_id = conn.execute("SELECT uuid()").fetchone()[0]
     assert UUID(str(transaction_id))
+
+
+def test_import_job_updates_do_not_trip_duckdb_primary_key_limitation() -> None:
+    conn = _conn()
+    job_id = transactions_api._create_import_job(
+        conn,
+        file_name="job_test.csv",
+        import_batch_id="JOBTEST001",
+        parquet_path="data/transactions/imports/job_test.parquet",
+        parquet_rows=500,
+        created_by="finance@psp.vn",
+    )
+
+    transactions_api._update_import_job(
+        conn,
+        job_id,
+        status="RUNNING",
+        phase="scoring",
+        imported=100,
+        message="Scored 100/500 transactions",
+    )
+    transactions_api._update_import_job(
+        conn,
+        job_id,
+        status="COMPLETED",
+        phase="completed",
+        imported=500,
+        message="Import completed",
+    )
+
+    row = transactions_api._get_import_job(conn, job_id)
+    assert row["status"] == "COMPLETED"
+    assert row["phase"] == "completed"
+    assert row["imported"] == 500
+    assert conn.execute("SELECT COUNT(*) FROM transaction_import_jobs WHERE id = ?", [job_id]).fetchone()[0] == 1
 
 
 def _insert_review_candidate(
@@ -282,6 +326,27 @@ async def test_cfo_review_reject_moves_transaction_to_compliance_archive() -> No
     reviewed = await transactions_api.list_reviewed_transactions(conn=conn, limit=20, offset=0, action="REJECT")
     assert reviewed["total"] == 1
     assert reviewed["items"][0]["review_action"] == "REVIEW_REJECT"
+
+
+@pytest.mark.asyncio
+async def test_cfo_can_review_critical_transaction_in_compliance_review_state() -> None:
+    conn = _conn()
+    transaction_id = _insert_review_candidate(conn, "CFO-CRITICAL-COMPLIANCE-001", 0.99, "COMPLIANCE_REVIEW")
+
+    updated = await transactions_api.review_transaction(
+        transaction_id=transaction_id,
+        payload=transactions_api.ReviewRequest(action="APPROVE", notes="CFO approves critical item from monitor"),
+        conn=conn,
+        current_user={"sub": "cfo@psp.vn", "role": "CFO"},
+    )
+
+    assert updated["transaction_status"] == "COMPLETED"
+    assert updated["workflow_status"] == "RESOLVED"
+    audit = conn.execute(
+        "SELECT action, performed_by, old_value, new_value FROM audit_trail WHERE entity_id = ?",
+        [transaction_id],
+    ).fetchone()
+    assert audit == ("REVIEW_APPROVE", "cfo@psp.vn", "COMPLIANCE_REVIEW", "RESOLVED")
 
 
 @pytest.mark.asyncio

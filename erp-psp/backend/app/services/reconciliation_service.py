@@ -198,6 +198,7 @@ def run_reconciliation(
 
     stmts = get_statements(conn, from_date, to_date, bank_code)
     txns = get_transactions(conn, from_date, to_date)
+    allocated_txn_ids = _load_allocated_transaction_ids(conn)
 
     matched = partial = unmatched = 0
 
@@ -206,10 +207,11 @@ def run_reconciliation(
     for stmt in stmts:
         if stmt.txn_type in ("CHARGEBACK", "REFUND", "REVERSAL") and stmt.original_ref:
             hit = _match_by_original_ref(conn, stmt.original_ref)
-            if hit:
+            if hit and hit not in allocated_txn_ids:
                 save_result(conn, hit, stmt.id, "MATCHED", Decimal("0"),
                             difference_reason="CHARGEBACK" if stmt.txn_type == "CHARGEBACK" else "REFUND")
                 _mark_statement(conn, stmt.id, "MATCHED")
+                allocated_txn_ids.add(hit)
                 matched += 1
                 # Tạo reversing journal entry nếu cần
                 _create_chargeback_journal_if_needed(conn, stmt, hit)
@@ -239,7 +241,7 @@ def run_reconciliation(
             if try_key in txn_map and txn_map[try_key]:
                 # Lấy txn đầu tiên, tránh dùng lại
                 for candidate in txn_map[try_key]:
-                    if not _is_txn_already_matched(conn, candidate.id):
+                    if candidate.id not in allocated_txn_ids:
                         matched_txn = candidate
                         txn_map[try_key].remove(candidate)
                         break
@@ -249,11 +251,12 @@ def run_reconciliation(
         if matched_txn:
             save_result(conn, matched_txn.id, stmt.id, "MATCHED", Decimal("0"))
             _mark_statement(conn, stmt.id, "MATCHED")
+            allocated_txn_ids.add(matched_txn.id)
             matched += 1
             continue
 
         # Partial match với tolerance
-        partial_match = _find_partial_match(txn_map, stmt, tolerance_pct)
+        partial_match = _find_partial_match(txn_map, stmt, tolerance_pct, allocated_txn_ids)
         if partial_match:
             partial_key, partial_txn = partial_match
             diff = stmt.amount - partial_txn.amount
@@ -262,6 +265,7 @@ def run_reconciliation(
             if partial_txn in txn_map.get(partial_key, []):
                 txn_map[partial_key].remove(partial_txn)
             _mark_statement(conn, stmt.id, "PARTIAL")
+            allocated_txn_ids.add(partial_txn.id)
             partial += 1
             continue
 
@@ -477,6 +481,8 @@ def list_results(
     status_filter: str | None = None,
     from_date: date | None = None,
     to_date: date | None = None,
+    limit: int = 500,
+    offset: int = 0,
 ) -> list[ReconciliationResult]:
     clauses, params = [], []
     if status_filter:
@@ -505,10 +511,55 @@ def list_results(
         LEFT JOIN transactions t ON rr.transaction_id = t.id
         {where}
         ORDER BY rr.created_at DESC
+        LIMIT ? OFFSET ?
         """,
-        params,
+        [*params, limit, offset],
     ).fetchall()
     return [_row_to_result(r) for r in rows]
+
+
+def summarize_results(
+    conn: duckdb.DuckDBPyConnection,
+    from_date: date | None = None,
+    to_date: date | None = None,
+) -> dict[str, int | datetime]:
+    clauses, params = [], []
+    if from_date:
+        clauses.append("bs.txn_date >= ?"); params.append(from_date)
+    if to_date:
+        clauses.append("bs.txn_date <= ?"); params.append(to_date)
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    row = conn.execute(
+        f"""
+        SELECT
+          COALESCE(SUM(CASE WHEN rr.match_type = 'MATCHED' THEN 1 ELSE 0 END), 0) AS matched,
+          COALESCE(SUM(CASE WHEN rr.match_type = 'PARTIAL' THEN 1 ELSE 0 END), 0) AS partial,
+          COALESCE(SUM(CASE WHEN rr.match_type = 'UNMATCHED' THEN 1 ELSE 0 END), 0) AS unmatched,
+          COALESCE(SUM(CASE WHEN rr.match_type = 'PENDING_MANUAL' THEN 1 ELSE 0 END), 0) AS pending_manual,
+          COALESCE(SUM(CASE WHEN rr.match_type = 'EXCEPTION' THEN 1 ELSE 0 END), 0) AS exception,
+          COALESCE(SUM(CASE WHEN rr.match_type = 'DUPLICATE' THEN 1 ELSE 0 END), 0) AS duplicate
+        FROM reconciliation_results rr
+        JOIN bank_statements bs ON rr.statement_id = bs.id
+        {where}
+        """,
+        params,
+    ).fetchone()
+    matched = int(row[0] or 0)
+    partial = int(row[1] or 0)
+    unmatched = int(row[2] or 0)
+    pending_manual = int(row[3] or 0)
+    exception = int(row[4] or 0)
+    duplicate = int(row[5] or 0)
+    return {
+        "matched": matched,
+        "partial": partial,
+        "unmatched": unmatched,
+        "pending_manual": pending_manual,
+        "exception": exception,
+        "duplicate": duplicate,
+        "total": matched + partial + unmatched + pending_manual + exception + duplicate,
+        "run_at": utcnow(),
+    }
 
 
 # ── PRIVATE HELPERS ───────────────────────────────────────────────────────────
@@ -522,16 +573,20 @@ def _find_partial_match(
     txn_map: dict[str, list[TransactionRow]],
     stmt: StatementRow,
     tolerance: Decimal,
+    allocated_txn_ids: set[UUID] | None = None,
 ) -> tuple[str, TransactionRow] | None:
+    allocated_txn_ids = allocated_txn_ids or set()
     for key, txns in txn_map.items():
         for txn in txns:
+            if txn.id in allocated_txn_ids:
+                continue
             if txn.currency.upper() != stmt.currency.upper():
                 continue
             if txn.amount == 0:
                 continue
             allowed = txn.amount.copy_abs() * tolerance
             diff = (stmt.amount - txn.amount).copy_abs()
-            if diff <= allowed and not _is_txn_already_matched(conn_ref := None, txn.id):  # noqa
+            if diff <= allowed:
                 return key, txn
     return None
 
@@ -563,6 +618,18 @@ def _is_txn_already_matched(conn: duckdb.DuckDBPyConnection | None, txn_id: UUID
         [txn_id],
     ).fetchone()
     return row is not None
+
+
+def _load_allocated_transaction_ids(conn: duckdb.DuckDBPyConnection) -> set[UUID]:
+    rows = conn.execute(
+        """
+        SELECT transaction_id
+        FROM reconciliation_results
+        WHERE transaction_id IS NOT NULL
+          AND match_type IN ('MATCHED', 'PARTIAL', 'PENDING_MANUAL')
+        """
+    ).fetchall()
+    return {row[0] for row in rows}
 
 
 def _match_by_original_ref(

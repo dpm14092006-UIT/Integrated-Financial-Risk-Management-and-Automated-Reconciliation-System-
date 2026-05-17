@@ -30,6 +30,9 @@ export interface ReconciliationSummary {
   matched: number;
   partial: number;
   unmatched: number;
+  pending_manual?: number;
+  exception?: number;
+  duplicate?: number;
   total: number;
   run_at: string;
 }
@@ -45,11 +48,19 @@ export interface ListResultsFilters {
   status?: MatchStatus;
   from_date?: string;
   to_date?: string;
+  limit?: number;
+  offset?: number;
 }
 
 export class ReconciliationService extends ApiClient {
   listResults(filters: ListResultsFilters = {}): Promise<ReconciliationResult[]> {
     return this.get<ReconciliationResult[]>("/api/v1/reconciliation/results", {
+      params: filters,
+    });
+  }
+
+  getSummary(filters: Pick<ListResultsFilters, "from_date" | "to_date"> = {}): Promise<ReconciliationSummary> {
+    return this.get<ReconciliationSummary>("/api/v1/reconciliation/summary", {
       params: filters,
     });
   }

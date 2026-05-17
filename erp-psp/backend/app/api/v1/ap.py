@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, Query
 
 from app.core.dependencies import get_db
 from app.core.rbac import Role, require_role
-from app.schemas.finance import ApproveBillRequest, Bill, BillCreate, MarkBillPaidRequest, PaymentForecast
+from app.schemas.finance import ApproveBillRequest, Bill, BillCreate, BillPaymentRequest, MarkBillPaidRequest, PaymentForecast
 from app.services import ap_service
 
 
@@ -67,6 +67,27 @@ async def mark_bill_paid(
 ):
     paid_by: str = current_user.get("email") or current_user["sub"]
     return ap_service.mark_bill_paid(conn, bill_id, paid_by, payer_role=current_user.get("role"))
+
+
+@router.post(
+    "/ap/bills/{bill_id}/payments",
+    response_model=Bill,
+)
+async def pay_bill_open_item(
+    bill_id: UUID,
+    payload: BillPaymentRequest,
+    conn: Annotated[duckdb.DuckDBPyConnection, Depends(get_db)],
+    current_user: Annotated[dict, Depends(require_role(Role.FINANCE, Role.CHIEF_ACCOUNTANT, Role.CFO, Role.ADMIN))],
+):
+    paid_by: str = current_user.get("email") or current_user["sub"]
+    return ap_service.mark_bill_paid(
+        conn,
+        bill_id,
+        paid_by,
+        payer_role=current_user.get("role"),
+        amount=payload.amount,
+        clearing_type=payload.clearing_type,
+    )
 
 
 @router.get(

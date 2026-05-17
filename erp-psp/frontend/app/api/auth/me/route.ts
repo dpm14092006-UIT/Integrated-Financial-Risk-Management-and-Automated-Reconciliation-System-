@@ -20,7 +20,7 @@ export async function GET() {
   }
 
   try {
-    const localAuthEnabled = process.env.NODE_ENV === "development" || process.env.SENTINEL_LOCAL_AUTH === "1";
+    const localAuthEnabled = process.env.NODE_ENV === "development" || process.env.IFRMARS_LOCAL_AUTH === "1";
     const secret = process.env.JWT_SECRET ?? (localAuthEnabled ? "dev-secret" : undefined);
     if (!secret) {
       return NextResponse.json({ user: null }, { status: 500 });
@@ -40,7 +40,7 @@ export async function GET() {
         : null,
     });
   } catch {
-    const localAuthEnabled = process.env.NODE_ENV === "development" || process.env.SENTINEL_LOCAL_AUTH === "1";
+    const localAuthEnabled = process.env.NODE_ENV === "development" || process.env.IFRMARS_LOCAL_AUTH === "1";
     if (localAuthEnabled) {
       try {
         const payload = readClaimsWithoutVerification(token);

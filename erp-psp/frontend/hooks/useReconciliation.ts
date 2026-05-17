@@ -9,6 +9,7 @@ import {
   type ResolveAction,
   type BankCode,
   type ReconciliationResult,
+  type ReconciliationSummary,
 } from "../lib/services";
 
 export type { MatchStatus, ResolveAction, BankCode, ReconciliationResult };
@@ -18,8 +19,15 @@ export type ReconciliationItem = ReconciliationResult;
 
 export function useReconciliationItems(status?: MatchStatus) {
   return useQuery({
-    queryKey: ["reconciliation", status ?? "ALL"],
-    queryFn: () => reconciliationService.listResults(status ? { status } : {}),
+    queryKey: ["reconciliation", "results", status ?? "ALL"],
+    queryFn: () => reconciliationService.listResults(status ? { status, limit: 500 } : { limit: 500 }),
+  });
+}
+
+export function useReconciliationSummary() {
+  return useQuery<ReconciliationSummary>({
+    queryKey: ["reconciliation", "summary"],
+    queryFn: () => reconciliationService.getSummary(),
   });
 }
 
@@ -29,7 +37,7 @@ export function useResolveItem() {
       reconciliationService.resolve(vars.id, vars.action),
     onMutate: async (vars) => {
       if (vars.action !== "accept" && vars.action !== "reject") return {};
-      const key = ["reconciliation", vars.status ?? "ALL"];
+      const key = ["reconciliation", "results", vars.status ?? "ALL"];
       await queryClient.cancelQueries({ queryKey: key });
       const prev = queryClient.getQueryData<ReconciliationResult[]>(key);
       queryClient.setQueryData<ReconciliationResult[]>(

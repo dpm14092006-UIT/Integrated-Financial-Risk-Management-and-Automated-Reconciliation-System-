@@ -153,6 +153,7 @@ async def score_transactions_batch(
     results: list[RiskScoreResult] = []
     for txn_id, txn, raw_payload in zip(txn_ids, txns, payloads, strict=True):
         existing_reason_codes = _parse_reason_codes(txn.get("risk_reason_codes"))
+        engine_risk_level = str(dict(raw_payload).get("risk_level") or "")
         payload = _apply_business_risk_overlay(
             txn,
             dict(raw_payload),
@@ -160,7 +161,8 @@ async def score_transactions_batch(
             policy=policy,
         )
         score = float(payload["score"])
-        risk_level, policy_version = governance_service.score_to_risk_level(conn, score)
+        policy_risk_level, policy_version = governance_service.score_to_risk_level(conn, score)
+        risk_level = _max_risk_level(policy_risk_level, engine_risk_level or str(payload.get("risk_level") or policy_risk_level))
         reason_codes: list[str] = list(payload.get("reason_codes", []))
         for code in existing_reason_codes:
             if code not in reason_codes:
@@ -499,76 +501,83 @@ def _compute_runtime_aggregates(conn: duckdb.DuckDBPyConnection, txn: dict) -> d
         return defaults
 
     try:
-        sender_count, sender_avg, sender_std = conn.execute(
-            """SELECT COUNT(*), AVG(amount), STDDEV_POP(amount)
-               FROM transactions
-               WHERE merchant_code = ? OR counterparty_account = ?""",
-            [sender_key, sender_key],
+        row = conn.execute(
+            """
+            SELECT
+              COUNT(*) FILTER (WHERE merchant_code = ? OR counterparty_account = ?) AS sender_count,
+              AVG(amount) FILTER (WHERE merchant_code = ? OR counterparty_account = ?) AS sender_avg,
+              STDDEV_POP(amount) FILTER (WHERE merchant_code = ? OR counterparty_account = ?) AS sender_std,
+              COUNT(*) FILTER (WHERE merchant_code = ? OR counterparty_account = ?) AS receiver_count,
+              COUNT(*) FILTER (WHERE counterparty_bank = ?) AS bank_count,
+              COUNT(*) FILTER (
+                WHERE (merchant_code = ? OR counterparty_account = ?)
+                  AND txn_date BETWEEN CAST(? AS TIMESTAMP) - INTERVAL '1 hour'
+                                   AND CAST(? AS TIMESTAMP)
+              ) AS txn_count_1h,
+              COUNT(*) FILTER (
+                WHERE (merchant_code = ? OR counterparty_account = ?)
+                  AND txn_date BETWEEN CAST(? AS TIMESTAMP) - INTERVAL '24 hour'
+                                   AND CAST(? AS TIMESTAMP)
+              ) AS txn_count_24h,
+              COUNT(DISTINCT COALESCE(counterparty_account, merchant_code)) FILTER (
+                WHERE (merchant_code = ? OR counterparty_account = ?)
+                  AND txn_date BETWEEN CAST(? AS TIMESTAMP) - INTERVAL '24 hour'
+                                   AND CAST(? AS TIMESTAMP)
+              ) AS unique_recipients,
+              BOOL_OR(
+                merchant_code = ? AND counterparty_account = ?
+                AND txn_date BETWEEN CAST(? AS TIMESTAMP) - INTERVAL '48 hour'
+                                 AND CAST(? AS TIMESTAMP)
+              ) AS circular_flag,
+              SUM(CASE WHEN counterparty_bank = ? AND amount <= ? THEN 1 ELSE 0 END) AS bank_amount_le_count
+            FROM transactions
+            """,
+            [
+                sender_key, sender_key,
+                sender_key, sender_key,
+                sender_key, sender_key,
+                receiver_key, receiver_key,
+                counterparty_bank,
+                sender_key, sender_key, timestamp, timestamp,
+                sender_key, sender_key, timestamp, timestamp,
+                sender_key, sender_key, timestamp, timestamp,
+                receiver_key, sender_key, timestamp, timestamp,
+                counterparty_bank, amount,
+            ],
         ).fetchone()
+        (
+            sender_count,
+            sender_avg,
+            sender_std,
+            receiver_count,
+            bank_count,
+            txn_count_1h,
+            txn_count_24h,
+            unique_recipients,
+            circular_flag,
+            bank_amount_le_count,
+        ) = row
         defaults["sender_activity"] = math.log1p(int(sender_count or 0))
         defaults["sender_avg_log"] = math.log1p(max(float(sender_avg or 0.0), 0.0))
         z = (amount - float(sender_avg or 0.0)) / max(float(sender_std or 1.0), 1.0)
         defaults["sender_zscore"] = max(-10.0, min(10.0, z))
-
-        receiver_count = conn.execute(
-            """SELECT COUNT(*) FROM transactions
-               WHERE merchant_code = ? OR counterparty_account = ?""",
-            [receiver_key, receiver_key],
-        ).fetchone()[0]
         defaults["receiver_activity"] = math.log1p(int(receiver_count or 0))
 
         if counterparty_bank:
-            bank_count = conn.execute(
-                "SELECT COUNT(*) FROM transactions WHERE counterparty_bank = ?",
-                [counterparty_bank],
-            ).fetchone()[0]
             defaults["bank_pair_freq"] = math.log1p(int(bank_count or 0))
 
-        defaults["txn_count_1h"] = float(conn.execute(
-            """SELECT COUNT(*) FROM transactions
-               WHERE (merchant_code = ? OR counterparty_account = ?)
-                 AND txn_date BETWEEN CAST(? AS TIMESTAMP) - INTERVAL '1 hour'
-                                  AND CAST(? AS TIMESTAMP)""",
-            [sender_key, sender_key, timestamp, timestamp],
-        ).fetchone()[0] or 0)
-
-        defaults["txn_count_24h"] = float(conn.execute(
-            """SELECT COUNT(*) FROM transactions
-               WHERE (merchant_code = ? OR counterparty_account = ?)
-                 AND txn_date BETWEEN CAST(? AS TIMESTAMP) - INTERVAL '24 hour'
-                                  AND CAST(? AS TIMESTAMP)""",
-            [sender_key, sender_key, timestamp, timestamp],
-        ).fetchone()[0] or 0)
-
-        unique_recipients = int(conn.execute(
-            """SELECT COUNT(DISTINCT COALESCE(counterparty_account, merchant_code))
-               FROM transactions
-               WHERE (merchant_code = ? OR counterparty_account = ?)
-                 AND txn_date BETWEEN CAST(? AS TIMESTAMP) - INTERVAL '24 hour'
-                                  AND CAST(? AS TIMESTAMP)""",
-            [sender_key, sender_key, timestamp, timestamp],
-        ).fetchone()[0] or 0)
+        defaults["txn_count_1h"] = float(txn_count_1h or 0)
+        defaults["txn_count_24h"] = float(txn_count_24h or 0)
+        unique_recipients = int(unique_recipients or 0)
         defaults["fan_out_ratio"] = max(0.0, min(1.0,
             unique_recipients / max(defaults["txn_count_24h"], 1.0)))
 
-        defaults["circular_flag"] = float(bool(conn.execute(
-            """SELECT 1 FROM transactions
-               WHERE merchant_code = ? AND counterparty_account = ?
-                 AND txn_date BETWEEN CAST(? AS TIMESTAMP) - INTERVAL '48 hour'
-                                  AND CAST(? AS TIMESTAMP)
-               LIMIT 1""",
-            [receiver_key, sender_key, timestamp, timestamp],
-        ).fetchone()))
+        defaults["circular_flag"] = float(bool(circular_flag))
 
         if counterparty_bank:
-            le_count, total_count = conn.execute(
-                """SELECT SUM(CASE WHEN amount <= ? THEN 1 ELSE 0 END), COUNT(*)
-                   FROM transactions WHERE counterparty_bank = ?""",
-                [amount, counterparty_bank],
-            ).fetchone()
-            total = int(total_count or 0)
+            total = int(bank_count or 0)
             defaults["amount_percentile_bank"] = max(0.0, min(1.0,
-                (int(le_count or 0) / total) if total else 0.0))
+                (int(bank_amount_le_count or 0) / total) if total else 0.0))
     except Exception:
         pass
 
@@ -611,6 +620,12 @@ def _score_to_risk_level(score: float, *, policy: dict[str, object] | None = Non
     if score >= medium_threshold:
         return "MEDIUM"
     return "LOW"
+
+
+def _max_risk_level(*levels: str) -> str:
+    order = {"LOW": 0, "MEDIUM": 1, "HIGH": 2, "CRITICAL": 3}
+    normalized = [str(level or "LOW").upper() for level in levels]
+    return max(normalized, key=lambda level: order.get(level, 0))
 
 
 def _score_to_risk_status(score: float, risk_level: str) -> str:

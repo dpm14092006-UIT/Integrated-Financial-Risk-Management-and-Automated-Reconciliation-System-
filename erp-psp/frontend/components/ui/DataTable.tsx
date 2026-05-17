@@ -9,10 +9,12 @@ import {
   getPaginationRowModel,
   getSortedRowModel,
   useReactTable,
+  type Row,
   type SortingState,
 } from "@tanstack/react-table";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { ChevronDown, ChevronUp, ChevronsUpDown, Columns3 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 
 import { Button } from "./Button";
 import { cn } from "../../lib/cn";
@@ -50,6 +52,7 @@ export default function DataTable<T>({
   const [globalFilter, setGlobalFilter] = useState("");
   const [columnVisibility, setColumnVisibility] = useState<VisibilityState>({});
   const [showColumns, setShowColumns] = useState(false);
+  const scrollParentRef = useRef<HTMLDivElement>(null);
   const dark = theme === "dark";
 
   const table = useReactTable({
@@ -67,6 +70,23 @@ export default function DataTable<T>({
     initialState: { pagination: { pageSize: initialPageSize } },
   });
 
+  const rows = table.getRowModel().rows;
+  const shouldVirtualize = Boolean(tableMaxHeight) && !isLoading && rows.length > 60;
+  const rowVirtualizer = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => scrollParentRef.current,
+    estimateSize: () => 34,
+    overscan: 8,
+    enabled: shouldVirtualize,
+  });
+  const virtualRows = shouldVirtualize ? rowVirtualizer.getVirtualItems() : [];
+  const topSpacer = shouldVirtualize ? virtualRows[0]?.start ?? 0 : 0;
+  const bottomSpacer = shouldVirtualize
+    ? Math.max(0, rowVirtualizer.getTotalSize() - (virtualRows[virtualRows.length - 1]?.end ?? 0))
+    : 0;
+  const rowsToRender: Row<T>[] = shouldVirtualize
+    ? virtualRows.map((virtualRow) => rows[virtualRow.index]).filter((row): row is Row<T> => Boolean(row))
+    : rows;
   const skeletonRows = useMemo(() => Array.from({ length: 8 }), []);
   const border = dark ? "border-cfo-border" : "border-fin-border";
   const tableBg = dark ? "bg-cfo-bg1" : "bg-fin-bg1";
@@ -130,7 +150,7 @@ export default function DataTable<T>({
         </div>
       )}
 
-      <div className="overflow-auto" style={tableMaxHeight ? { maxHeight: tableMaxHeight } : undefined}>
+      <div ref={scrollParentRef} className="overflow-auto" style={tableMaxHeight ? { maxHeight: tableMaxHeight } : undefined}>
         <table className="w-full min-w-max border-collapse text-[11px]">
           <thead>
             {table.getHeaderGroups().map((headerGroup) => (
@@ -164,20 +184,32 @@ export default function DataTable<T>({
                   ))}
                 </tr>
               ))
-            ) : table.getRowModel().rows.length ? (
-              table.getRowModel().rows.map((row) => (
-                <tr
-                  key={row.id}
-                  onClick={() => onRowClick?.(row.original)}
-                  className={cn("border-b last:border-b-0 min-h-[34px]", border, rowHover, onRowClick && "cursor-pointer")}
-                >
-                  {row.getVisibleCells().map((cell) => (
-                    <td key={cell.id} className={cn("tbl-cell", text)}>
-                      {flexRender(cell.column.columnDef.cell, cell.getContext())}
-                    </td>
-                  ))}
-                </tr>
-              ))
+            ) : rows.length ? (
+              <>
+                {shouldVirtualize && topSpacer > 0 && (
+                  <tr aria-hidden="true">
+                    <td colSpan={columns.length} style={{ height: topSpacer, padding: 0 }} />
+                  </tr>
+                )}
+                {rowsToRender.map((row) => (
+                  <tr
+                    key={row.id}
+                    onClick={() => onRowClick?.(row.original)}
+                    className={cn("border-b last:border-b-0 min-h-[34px]", border, rowHover, onRowClick && "cursor-pointer")}
+                  >
+                    {row.getVisibleCells().map((cell) => (
+                      <td key={cell.id} className={cn("tbl-cell", text)}>
+                        {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+                {shouldVirtualize && bottomSpacer > 0 && (
+                  <tr aria-hidden="true">
+                    <td colSpan={columns.length} style={{ height: bottomSpacer, padding: 0 }} />
+                  </tr>
+                )}
+              </>
             ) : (
               <tr>
                 <td colSpan={columns.length} className={cn("tbl-cell text-center py-6", dark ? "text-cfo-text2" : "text-fin-text2")}>

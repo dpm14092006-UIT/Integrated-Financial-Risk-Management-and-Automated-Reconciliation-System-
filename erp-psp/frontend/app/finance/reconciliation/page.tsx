@@ -1,12 +1,12 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
 import { useRouter, useSearchParams } from "next/navigation";
 
 import {
   useImportStatement,
   useReconciliationItems,
+  useReconciliationSummary,
   useResolveItem,
   type ReconciliationItem,
 } from "../../../hooks/useReconciliation";
@@ -42,21 +42,25 @@ export default function WorklistPage() {
 
   const { data: items = [], isLoading, isError } = useReconciliationItems(activeTab === "REJECTED" ? "UNMATCHED" : activeTab);
   const resolveItem = useResolveItem();
-  const { data: allCounts } = useQuery({
-    queryKey: ["reconciliation", "ALL"],
-    queryFn: () => reconciliationService.listResults({}),
-  });
+  const { data: summary } = useReconciliationSummary();
 
   const counts = useMemo(() => {
+    if (summary) {
+      return {
+        MATCHED: summary.matched,
+        PARTIAL: summary.partial,
+        UNMATCHED: summary.unmatched,
+        REJECTED: 0,
+      };
+    }
     const buckets: Record<Tab, number> = { MATCHED: 0, PARTIAL: 0, UNMATCHED: 0, REJECTED: 0 };
-    const source = allCounts?.length ? allCounts : items;
-    for (const it of source) {
+    for (const it of items) {
       if (it.match_type === "MATCHED") buckets.MATCHED++;
       else if (it.match_type === "PARTIAL") buckets.PARTIAL++;
       else if (it.match_type === "UNMATCHED") buckets.UNMATCHED++;
     }
     return buckets;
-  }, [allCounts, items]);
+  }, [items, summary]);
 
   const filtered = useMemo(() => {
     const q = search.toLowerCase();

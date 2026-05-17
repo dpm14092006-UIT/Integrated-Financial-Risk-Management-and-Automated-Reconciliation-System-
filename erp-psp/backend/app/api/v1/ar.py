@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, Query
 
 from app.core.dependencies import get_db
 from app.core.rbac import Role, require_role
-from app.schemas.finance import AgingReport, Invoice, InvoiceCreate, MarkInvoicePaidRequest
+from app.schemas.finance import AgingReport, Invoice, InvoiceCreate, MarkInvoicePaidRequest, ReceiptRequest
 from app.services import ar_service
 
 
@@ -65,6 +65,27 @@ async def mark_invoice_paid(
 ):
     paid_by: str = current_user.get("email") or current_user["sub"]
     return ar_service.mark_paid(conn, invoice_id, payload.payment_ref, paid_by)
+
+
+@router.post(
+    "/ar/invoices/{invoice_id}/receipts",
+    response_model=Invoice,
+)
+async def receive_invoice_open_item(
+    invoice_id: UUID,
+    payload: ReceiptRequest,
+    conn: Annotated[duckdb.DuckDBPyConnection, Depends(get_db)],
+    current_user: Annotated[dict, Depends(require_role(Role.FINANCE, Role.ADMIN))],
+):
+    paid_by: str = current_user.get("email") or current_user["sub"]
+    return ar_service.mark_paid(
+        conn,
+        invoice_id,
+        payload.payment_ref,
+        paid_by,
+        amount=payload.amount,
+        clearing_type=payload.clearing_type,
+    )
 
 
 @router.get(

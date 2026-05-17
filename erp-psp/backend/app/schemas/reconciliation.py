@@ -28,6 +28,17 @@ class ReconciliationSummary(BaseModel):
     run_at: datetime
 
 
+class ReconciliationStatusSummary(BaseModel):
+    matched: int
+    partial: int
+    unmatched: int
+    pending_manual: int = 0
+    exception: int = 0
+    duplicate: int = 0
+    total: int
+    run_at: datetime
+
+
 class ReconciliationResult(BaseModel):
     id: UUID
     transaction_id: UUID | None

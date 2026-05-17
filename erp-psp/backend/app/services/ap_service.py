@@ -9,6 +9,7 @@ from app.schemas.finance import Bill, BillCreate, ForecastDay, PaymentForecast
 from app.services import audit_service
 from app.services.ledger_service import VIRTUAL_BANK_ACCOUNTS, JournalLineInput, post_journal_entry
 from app.services.pre_screening_service import get_approval_level
+from app.services.subledger_service import OpenItemCreate, clear_open_item, create_open_item, get_open_item_for_source
 
 # Fix: map bill category to the correct expense account code.
 # Previously all bills were posted to 611 regardless of category.
@@ -226,13 +227,14 @@ def approve_bill(conn: duckdb.DuckDBPyConnection, bill_id: UUID, approver_id: st
     _ensure_ap_approval_role(approval_level, approver_role)
 
     expense_account_code = _expense_account_for_category(bill.category)
-    post_journal_entry(
+    journal = post_journal_entry(
         conn,
         entry_date=date.today(),
         reference=bill.bill_ref,
         description=f"AP liability recognition for bill {bill.bill_ref}",
         created_by=approver_id,
         currency=bill.currency,
+        document_type="KR",
         lines=[
             JournalLineInput(
                 account_code=expense_account_code,
@@ -244,6 +246,22 @@ def approve_bill(conn: duckdb.DuckDBPyConnection, bill_id: UUID, approver_id: st
             JournalLineInput(account_code="331", credit=bill.amount, memo="Vendor payable recognized", source_document_type="bill", source_document_id=bill_id),
         ],
         auto_post=True,
+    )
+    create_open_item(
+        conn,
+        OpenItemCreate(
+            party_type="VENDOR",
+            party_id=bill.vendor_id,
+            source_document_type="bill",
+            source_document_id=bill_id,
+            document_number=journal.document_number,
+            amount=bill.amount,
+            currency=bill.currency,
+            baseline_date=date.today(),
+            due_date=bill.due_date,
+            payment_term="NET30",
+            normal_balance="CREDIT",
+        ),
     )
     posted_status = "POSTED"
     conn.execute(
@@ -263,7 +281,15 @@ def approve_bill(conn: duckdb.DuckDBPyConnection, bill_id: UUID, approver_id: st
     return _get_bill(conn, bill_id)
 
 
-def mark_bill_paid(conn: duckdb.DuckDBPyConnection, bill_id: UUID, paid_by: str, *, payer_role: str | None = None) -> Bill:
+def mark_bill_paid(
+    conn: duckdb.DuckDBPyConnection,
+    bill_id: UUID,
+    paid_by: str,
+    *,
+    payer_role: str | None = None,
+    amount: Decimal | None = None,
+    clearing_type: str = "FULL",
+) -> Bill:
     bill = _get_bill(conn, bill_id)
     current_status = _normalize_bill_status(bill.status, approved_by=bill.approved_by)
     if current_status == "PAID":
@@ -272,24 +298,29 @@ def mark_bill_paid(conn: duckdb.DuckDBPyConnection, bill_id: UUID, paid_by: str,
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Cancelled bills cannot be paid")
     if current_status not in {"POSTED", "PARTIAL"}:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Only POSTED bills can be paid")
-    approval_level = get_approval_level(conn, entity_type="BILL_PAYMENT", amount=bill.amount, currency=bill.currency)
+    open_item = get_open_item_for_source(conn, "bill", bill_id)
+    payment_amount = Decimal(str(amount if amount is not None else open_item["open_amount"]))
+    if clearing_type.upper() == "FULL" and payment_amount != Decimal(str(open_item["open_amount"])):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="FULL clearing requires full amount")
+    approval_level = get_approval_level(conn, entity_type="BILL_PAYMENT", amount=payment_amount, currency=bill.currency)
     _ensure_ap_payment_role(approval_level, payer_role)
     if approval_level in {"CHIEF_ACCOUNTANT", "CFO"} and bill.created_by and paid_by == bill.created_by:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="SoD violation: bill creator cannot release high-value payment")
 
     bank_account_code = _bank_account_for_currency(bill.currency)
-    post_journal_entry(
+    journal = post_journal_entry(
         conn,
         entry_date=date.today(),
         reference=bill.bill_ref,
         description=f"AP payment for bill {bill.bill_ref}",
         created_by=paid_by,
         currency=bill.currency,
+        document_type="KZ",
         lines=[
-            JournalLineInput(account_code="331", debit=bill.amount, memo="Vendor payable cleared", source_document_type="bill", source_document_id=bill_id),
+            JournalLineInput(account_code="331", debit=payment_amount, memo="Vendor payable cleared", source_document_type="bill", source_document_id=bill_id),
             JournalLineInput(
                 account_code=bank_account_code,
-                credit=bill.amount,
+                credit=payment_amount,
                 memo=f"{bill.currency} cash paid",
                 source_document_type="bill",
                 source_document_id=bill_id,
@@ -298,7 +329,17 @@ def mark_bill_paid(conn: duckdb.DuckDBPyConnection, bill_id: UUID, paid_by: str,
         auto_post=True,
     )
 
-    conn.execute("UPDATE bills SET status = 'PAID', paid_by = ?, paid_at = ? WHERE id = ?", [paid_by, utcnow(), bill_id])
+    clearing = clear_open_item(
+        conn,
+        open_item_id=UUID(open_item["id"]),
+        amount=payment_amount,
+        clearing_type=clearing_type,
+        currency=bill.currency,
+        created_by=paid_by,
+        payment_document_number=journal.document_number,
+    )
+    new_status = "PAID" if clearing["status"] == "CLEARED" else "PARTIAL"
+    conn.execute("UPDATE bills SET status = ?, paid_by = ?, paid_at = ? WHERE id = ?", [new_status, paid_by, utcnow(), bill_id])
     audit_service.log(
         conn,
         entity_type="bill",
@@ -307,7 +348,7 @@ def mark_bill_paid(conn: duckdb.DuckDBPyConnection, bill_id: UUID, paid_by: str,
         performed_by=paid_by,
         field_name="status",
         old_value=current_status,
-        new_value="PAID",
+        new_value=new_status,
         reason=f"Payment ref {bill.bill_ref}",
     )
     return _get_bill(conn, bill_id)

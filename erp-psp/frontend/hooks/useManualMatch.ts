@@ -89,9 +89,7 @@ export function useConfirmManualMatch(onMatch?: (txnId: string, stmtId: string) 
       return response.data;
     },
     onSuccess: (_data, variables) => {
-      queryClient.invalidateQueries({ queryKey: ["reconciliation", "unmatched"] });
-      queryClient.invalidateQueries({ queryKey: ["reconciliation", "UNMATCHED"] });
-      queryClient.invalidateQueries({ queryKey: ["reconciliation", "summary"] });
+      queryClient.invalidateQueries({ queryKey: ["reconciliation"] });
       toast.success("Đã khớp thành công · Bút toán đã hạch toán");
       onMatch?.(variables.txn_id ?? variables.result_id, variables.statement_id);
     },

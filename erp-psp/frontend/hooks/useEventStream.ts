@@ -7,7 +7,7 @@ import { usePathname } from "next/navigation";
 import { formatVND } from "../lib/formatters";
 import { useNotificationStore } from "../store/notifications";
 import { useAuthStore } from "../store/auth";
-import { JournalPostedEvent, ReconciliationEvent, RiskAlertEvent, useRealtimeStore } from "../store/realtime";
+import { JournalPostedEvent, ReconciliationEvent, RiskAlertEvent, TransactionImportEvent, useRealtimeStore } from "../store/realtime";
 
 export function useEventStream() {
   const pathname = usePathname();
@@ -17,6 +17,7 @@ export function useEventStream() {
   const pushRiskAlert = useRealtimeStore((s) => s.pushRiskAlert);
   const applyReconciliationEvent = useRealtimeStore((s) => s.applyReconciliationEvent);
   const applyJournalEvent = useRealtimeStore((s) => s.applyJournalEvent);
+  const applyTransactionImportEvent = useRealtimeStore((s) => s.applyTransactionImportEvent);
   const setSseConnected = useRealtimeStore((s) => s.setSseConnected);
 
   useEffect(() => {
@@ -66,6 +67,17 @@ export function useEventStream() {
         applyJournalEvent(payload);
       });
 
+      es.addEventListener("transaction.import", (event) => {
+        const payload = JSON.parse((event as MessageEvent).data) as TransactionImportEvent;
+        updateRealtime("transactionImport", payload);
+        applyTransactionImportEvent(payload);
+        if (payload.status === "COMPLETED") {
+          toast.success(`Import hoàn tất: ${payload.imported.toLocaleString("vi-VN")} giao dịch`);
+        } else if (payload.status === "RUNNING" && payload.imported > 0) {
+          toast.info(`Import đang chạy: ${payload.imported.toLocaleString("vi-VN")}/${payload.parquet_rows.toLocaleString("vi-VN")} giao dịch`);
+        }
+      });
+
       es.onerror = () => {
         setSseConnected(false);
         es?.close();
@@ -84,5 +96,5 @@ export function useEventStream() {
         window.clearTimeout(retryTimer);
       }
     };
-  }, [addNotification, updateRealtime, pushRiskAlert, applyReconciliationEvent, applyJournalEvent, pathname, setSseConnected, user]);
+  }, [addNotification, updateRealtime, pushRiskAlert, applyReconciliationEvent, applyJournalEvent, applyTransactionImportEvent, pathname, setSseConnected, user]);
 }

@@ -84,7 +84,7 @@ export function CfoShell({ children }: { children: React.ReactNode }) {
       <header className="col-span-2 bg-cfo-bg1 border-b border-cfo-border flex items-center px-4 gap-4 z-10">
         <div className="flex items-center gap-2 font-display text-[15px] font-bold text-cfo-text0 tracking-wide">
           <span className="w-2 h-2 rounded-full bg-cfo-blue shadow-[0_0_0_2px_#0d4a8a]" />
-          SENTINEL ERP
+          IFRMARS
         </div>
         <span className="w-px h-5 bg-cfo-border" />
         <span className="text-[10px] text-cfo-teal border border-cfo-teal-dim px-2 py-[2px] rounded-sm tracking-widest2">

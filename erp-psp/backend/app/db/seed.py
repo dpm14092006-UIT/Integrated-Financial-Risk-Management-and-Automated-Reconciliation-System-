@@ -266,7 +266,7 @@ def _seed_merchants(conn: duckdb.DuckDBPyConnection) -> None:
 def _seed_fi_organization(conn: duckdb.DuckDBPyConnection) -> None:
     # Client layer (SAP top of hierarchy)
     clients = [
-        ("CLIENT_PSP",  "Sentinel PSP Group (Production)", "VN", True),
+        ("CLIENT_PSP",  "IFRMARS PSP Group (Production)", "VN", True),
         ("CLIENT_DEMO", "Demo/Training Client",            "VN", False),
         ("CLIENT_QAS",  "Quality Assurance Client",        "VN", False),
     ]
@@ -282,9 +282,9 @@ def _seed_fi_organization(conn: duckdb.DuckDBPyConnection) -> None:
 
     # Multiple Company Codes for international consolidation testing (all under CLIENT_PSP)
     companies = [
-        ("PSP_VN", "Sentinel PSP Vietnam",  "VN", "VND"),
-        ("PSP_SG", "Sentinel PSP Singapore","SG", "SGD"),
-        ("PSP_TH", "Sentinel PSP Thailand", "TH", "THB"),
+        ("PSP_VN", "IFRMARS PSP Vietnam",  "VN", "VND"),
+        ("PSP_SG", "IFRMARS PSP Singapore","SG", "SGD"),
+        ("PSP_TH", "IFRMARS PSP Thailand", "TH", "THB"),
     ]
     for code, name, country, currency in companies:
         conn.execute(
@@ -609,6 +609,7 @@ def _seed_tax_codes(conn: duckdb.DuckDBPyConnection) -> None:
 
 def _seed_fiscal_periods(conn: duckdb.DuckDBPyConnection) -> None:
     periods = [
+        ("2024-01", "2024-01-01", "2024-01-31", "OPEN"),
         ("2026-01", "2026-01-01", "2026-01-31", "LOCKED"),
         ("2026-02", "2026-02-01", "2026-02-28", "LOCKED"),
         ("2026-03", "2026-03-01", "2026-03-31", "LOCKED"),

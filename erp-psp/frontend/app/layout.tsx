@@ -4,7 +4,7 @@ import type { Metadata } from "next";
 import Providers from "./providers";
 
 export const metadata: Metadata = {
-  title: "SENTINEL ERP - PSP",
+  title: "IFRMARS",
   description: "Finance operations console for PSP reconciliation and AML risk.",
 };
 

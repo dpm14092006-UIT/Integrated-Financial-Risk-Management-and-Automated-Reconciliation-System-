@@ -5,7 +5,7 @@ const EVENTS_URL =
   process.env.INTERNAL_API_BASE_URL ??
   process.env.NEXT_PUBLIC_API_BASE_URL ??
   "http://localhost:8000";
-const localAuthEnabled = process.env.NODE_ENV === "development" || process.env.SENTINEL_LOCAL_AUTH === "1";
+const localAuthEnabled = process.env.NODE_ENV === "development" || process.env.IFRMARS_LOCAL_AUTH === "1";
 
 export async function GET() {
   const token = cookies().get("psp_token")?.value;

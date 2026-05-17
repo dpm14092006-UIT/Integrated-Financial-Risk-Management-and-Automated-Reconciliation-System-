@@ -1,27 +1,24 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
-import { useMemo } from "react";
 import { useRouter } from "next/navigation";
-import { reconciliationService } from "../../../../lib/services";
 import { useLanguage } from "../../../../lib/i18n";
+import { useReconciliationSummary } from "../../../../hooks/useReconciliation";
 
 export default function ReconDashboardPage() {
   const router = useRouter();
   const { locale, formatDate } = useLanguage();
-  const { data: allItems = [] } = useQuery({
-    queryKey: ["reconciliation", "ALL"],
-    queryFn: () => reconciliationService.listResults({}),
-  });
-
-  const counts = useMemo(() => {
-    const matched = allItems.filter((item) => item.match_type === "MATCHED").length;
-    const partial = allItems.filter((item) => item.match_type === "PARTIAL").length;
-    const unmatched = allItems.filter((item) => item.match_type === "UNMATCHED").length;
-    const total = matched + partial + unmatched;
-    const rate = total > 0 ? ((matched / total) * 100).toFixed(1) : "0.0";
-    return { matched, partial, unmatched, total, rate };
-  }, [allItems]);
+  const { data: summary } = useReconciliationSummary();
+  const matched = summary?.matched ?? 0;
+  const partial = summary?.partial ?? 0;
+  const unmatched = summary?.unmatched ?? 0;
+  const total = summary?.total ?? matched + partial + unmatched;
+  const counts = {
+    matched,
+    partial,
+    unmatched,
+    total,
+    rate: total > 0 ? ((matched / total) * 100).toFixed(1) : "0.0",
+  };
 
   const copy = locale === "vi" ? VI : EN;
   const today = formatDate(new Date(), { day: "2-digit", month: "2-digit", year: "numeric" });

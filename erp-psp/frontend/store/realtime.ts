@@ -44,6 +44,22 @@ export interface JournalPostedEvent {
   entry_type: string;
 }
 
+export interface TransactionImportEvent {
+  event_type?: "transaction.import";
+  event_id?: string;
+  timestamp?: string;
+  job_id: string;
+  import_batch_id: string;
+  file_name: string;
+  status: "QUEUED" | "RUNNING" | "COMPLETED" | "FAILED";
+  phase: string;
+  parquet_rows: number;
+  imported: number;
+  skipped: number;
+  high_cfo_review?: number;
+  critical_compliance_review?: number;
+}
+
 export interface LiquidityPoint {
   hour: string;
   cashIn: number;
@@ -58,6 +74,7 @@ export interface RealtimeState {
   lastRiskAlertEvent?: RiskAlertEvent;
   lastReconEvent?: ReconciliationEvent;
   lastJournalEvent?: JournalPostedEvent;
+  lastTransactionImportEvent?: TransactionImportEvent;
   liquidity: LiquidityPoint[];
   highRisk24h: number;
   pendingReconciliation: number;
@@ -66,6 +83,7 @@ export interface RealtimeState {
   pushRiskAlert: (event: RiskAlertEvent) => void;
   applyReconciliationEvent: (event: ReconciliationEvent) => void;
   applyJournalEvent: (event: JournalPostedEvent) => void;
+  applyTransactionImportEvent: (event: TransactionImportEvent) => void;
   updateLiquidity: (point: LiquidityPoint) => void;
   setLiquidity: (points: LiquidityPoint[]) => void;
   setInitialMetrics: (metrics: Partial<Pick<RealtimeState, "highRisk24h" | "pendingReconciliation" | "volume24h">>) => void;
@@ -115,6 +133,11 @@ export const useRealtimeStore = create<RealtimeState>((set) => ({
         latest: { ...state.latest, journal: event },
       };
     }),
+  applyTransactionImportEvent: (event) =>
+    set((state) => ({
+      lastTransactionImportEvent: event,
+      latest: { ...state.latest, transactionImport: event },
+    })),
   updateLiquidity: (point) => set((state) => ({ liquidity: [...state.liquidity.slice(-23), point] })),
   setLiquidity: (points) => set({ liquidity: points }),
   setInitialMetrics: (metrics) => set((state) => ({ ...state, ...metrics })),

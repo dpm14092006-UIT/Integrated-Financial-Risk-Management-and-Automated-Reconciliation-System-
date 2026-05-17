@@ -20,9 +20,28 @@ Then open:
 - Backend health: http://localhost:8000/health
 - Frontend: http://localhost:3001
 
+## Preflight Tests
+
+Run in-process connectivity checks without requiring live services:
+
+```bash
+python -m pytest tests/backend/test_system_connectivity.py -q -n 0
+```
+
+Run against a locally running stack:
+
+```powershell
+$env:RUN_LIVE_CONNECTIVITY='1'; python -m pytest tests/backend/test_system_connectivity.py::TestLiveConnectivity -q -n 0
+```
+
 ## Environment
 
 Copy `.env.example` to `.env` for local changes. Application code reads settings through `backend/app/core/config.py`; it does not parse `.env` files directly.
+
+## Deployment
+
+Frontend deployment to Vercel is prepared in `frontend/vercel.json` and `frontend/env.example`.
+See `docs/deployment-vercel-supabase.md` for the Vercel settings, required environment variables, backend hosting requirements, and the Supabase migration plan.
 
 Startup seed flags:
 

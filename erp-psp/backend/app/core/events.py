@@ -17,6 +17,7 @@ class EventType(str, Enum):
     RISK_ALERT = "risk.alert"
     RECON_COMPLETED = "recon.completed"
     JOURNAL_POSTED = "ledger.posted"
+    TRANSACTION_IMPORT = "transaction.import"
     PING = "ping"
 
 
@@ -55,6 +56,21 @@ class JournalPostedEvent(BaseEvent):
     amount: Decimal
     currency: str
     entry_type: str
+
+
+class TransactionImportEvent(BaseEvent):
+    event_type: EventType = EventType.TRANSACTION_IMPORT
+    source_service: str = "transaction_import_service"
+    job_id: str
+    import_batch_id: str
+    file_name: str
+    status: str
+    phase: str
+    parquet_rows: int
+    imported: int
+    skipped: int
+    high_cfo_review: int = 0
+    critical_compliance_review: int = 0
 
 
 def configure_logging(settings: Settings) -> None:

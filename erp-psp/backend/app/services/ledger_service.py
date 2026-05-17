@@ -67,6 +67,14 @@ class JournalLineInput:
     memo: str | None = None
     source_document_type: str | None = None
     source_document_id: UUID | None = None
+    posting_key: str | None = None
+    account_type: str | None = None
+    open_item_managed: bool = False
+    ledger_code: str | None = None
+    cost_center_code: str | None = None
+    profit_center_code: str | None = None
+    internal_order_code: str | None = None
+    tax_code: str | None = None
 
 
 # ── DRAFT / APPROVE / POST FLOW ───────────────────────────────────────────────
@@ -84,6 +92,8 @@ def create_draft(
 
     # Kiểm tra fiscal period
     period_id = _get_open_period_id(conn, entry.entry_date)
+    fiscal_year = entry.entry_date.year
+    document_number = _next_document_number(conn, entry.company_code, fiscal_year, entry.document_type)
 
     # Tính approval level cần thiết dựa trên tổng debit
     total_debit = sum(line.debit for line in entry.lines)
@@ -101,13 +111,16 @@ def create_draft(
             INSERT INTO journal_entries (
                 id, entry_date, posting_date, document_date, reference, description,
                 created_by, status, fiscal_period_id,
-                approval_level_required, company_code, business_area, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'DRAFT', ?, ?, ?, ?, ?)
+                approval_level_required, company_code, business_area, document_number,
+                document_type, fiscal_year, ledger_code, reversal_reason_code, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'DRAFT', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             [
                 entry_id, entry.entry_date, entry.posting_date, entry.document_date,
                 entry.reference, entry.description, created_by, period_id,
-                approval_level, entry.company_code, entry.business_area, created_at,
+                approval_level, entry.company_code, entry.business_area, document_number,
+                entry.document_type, fiscal_year, entry.ledger_code,
+                entry.reversal_reason_code, created_at,
             ],
         )
         _insert_lines(conn, entry_id, entry.lines)
@@ -337,6 +350,8 @@ def post_journal_entry(
     approved_by: str | None = None,
     lines: list[JournalLineInput] | None = None,
     currency: str = "VND",
+    document_type: str = "SA",
+    ledger_code: str = "VAS",
     auto_post: bool = False,
 ) -> JournalEntry:
     """
@@ -352,6 +367,8 @@ def post_journal_entry(
             reference=reference,
             description=description,
             created_by=created_by,
+            document_type=document_type,
+            ledger_code=ledger_code,
             lines=[
                 JournalLineCreate(
                     account_id=_get_account_by_code(conn, line.account_code)[0],
@@ -362,6 +379,14 @@ def post_journal_entry(
                     memo=line.memo,
                     source_document_type=line.source_document_type,
                     source_document_id=line.source_document_id,
+                    posting_key=line.posting_key,
+                    account_type=line.account_type,
+                    open_item_managed=line.open_item_managed,
+                    ledger_code=line.ledger_code or ledger_code,
+                    cost_center_code=line.cost_center_code,
+                    profit_center_code=line.profit_center_code,
+                    internal_order_code=line.internal_order_code,
+                    tax_code=line.tax_code,
                 )
                 for line in lines
             ],
@@ -373,6 +398,8 @@ def post_journal_entry(
 
     # Kiểm tra fiscal period
     period_id = _get_open_period_id(conn, entry.entry_date)
+    fiscal_year = entry.entry_date.year
+    document_number = _next_document_number(conn, entry.company_code, fiscal_year, entry.document_type)
 
     # Kiểm tra approval threshold (nếu không phải auto_post)
     if not auto_post and created_by:
@@ -396,16 +423,20 @@ def post_journal_entry(
             INSERT INTO journal_entries (
                 id, entry_date, posting_date, document_date, reference, description,
                 created_by, approved_by, status, fiscal_period_id,
-                company_code, business_area, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'POSTED', ?, ?, ?, ?)
+                company_code, business_area, document_number, document_type,
+                fiscal_year, ledger_code, reversal_reason_code, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'POSTED', ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             [
                 entry_id, entry.entry_date, entry.posting_date, entry.document_date,
                 entry.reference, entry.description, created_by or "system",
-                approved_by, period_id, entry.company_code, entry.business_area, created_at,
+                approved_by, period_id, entry.company_code, entry.business_area,
+                document_number, entry.document_type, fiscal_year, entry.ledger_code,
+                entry.reversal_reason_code, created_at,
             ],
         )
-        _insert_lines(conn, entry_id, entry.lines)
+        line_ids = _insert_lines(conn, entry_id, entry.lines)
+        _create_co_document_for_fi(conn, entry, entry_id, document_number, line_ids, created_by or "system")
         conn.execute("COMMIT")
     except Exception:
         conn.execute("ROLLBACK")
@@ -424,6 +455,8 @@ def post_journal_entry(
         created_by=created_by or "system", status="POSTED",
         posting_date=entry.posting_date, fiscal_period_id=period_id,
         company_code=entry.company_code, business_area=entry.business_area,
+        document_number=document_number, document_type=entry.document_type,
+        fiscal_year=fiscal_year, ledger_code=entry.ledger_code,
         created_at=created_at, lines=response_lines,
     )
 
@@ -436,6 +469,7 @@ def get_trial_balance(
     currency: str = "VND",
     *,
     company_code: str | None = None,
+    ledger_code: str = "VAS",
 ) -> TrialBalance:
     """Trial balance for a given period.
 
@@ -443,7 +477,7 @@ def get_trial_balance(
     (consolidated trial balance). Nếu specific (eg 'PSP_VN'), lọc theo CC đó.
     """
     cc_clause = ""
-    params: list = [currency, as_of]
+    params: list = [currency, as_of, ledger_code]
     if company_code and company_code.upper() != "ALL":
         cc_clause = " AND je.company_code = ?"
         params.append(company_code)
@@ -461,7 +495,8 @@ def get_trial_balance(
         LEFT JOIN journal_entries je
             ON jl.entry_id = je.id
             AND je.status = 'POSTED'
-            AND je.entry_date <= ?{cc_clause}
+            AND je.entry_date <= ?
+            AND COALESCE(jl.ledger_code, je.ledger_code, 'VAS') = ?{cc_clause}
         WHERE a.is_active = TRUE
         GROUP BY a.id, a.code, a.name, a.account_type
         ORDER BY a.code
@@ -494,8 +529,9 @@ def get_balance_sheet(
     conn: duckdb.DuckDBPyConnection,
     as_of: date,
     currency: str = "VND",
+    ledger_code: str = "VAS",
 ) -> BalanceSheet:
-    lines = _posted_account_balances(conn, as_of=as_of, currency=currency)
+    lines = _posted_account_balances(conn, as_of=as_of, currency=currency, ledger_code=ledger_code)
     assets = [
         _statement_line(row, row["debit"] - row["credit"])
         for row in lines
@@ -551,8 +587,9 @@ def get_income_statement(
     from_date: date,
     to_date: date,
     currency: str = "VND",
+    ledger_code: str = "VAS",
 ) -> IncomeStatement:
-    rows = _posted_account_balances(conn, as_of=to_date, currency=currency, from_date=from_date)
+    rows = _posted_account_balances(conn, as_of=to_date, currency=currency, from_date=from_date, ledger_code=ledger_code)
     revenue = [
         _statement_line(row, row["credit"] - row["debit"])
         for row in rows
@@ -620,6 +657,7 @@ def get_cash_flow_statement(
     from_date: date,
     to_date: date,
     currency: str = "VND",
+    ledger_code: str = "VAS",
 ) -> CashFlowStatement:
     """Cash flow statement theo VAS B03-DN, direct method.
 
@@ -640,6 +678,7 @@ def get_cash_flow_statement(
             WHERE je.status = 'POSTED'
               AND je.entry_date BETWEEN ? AND ?
               AND jl.currency = ?
+              AND COALESCE(jl.ledger_code, je.ledger_code, 'VAS') = ?
               AND ({cash_prefix_clause})
         ),
         counterparties AS (
@@ -659,7 +698,7 @@ def get_cash_flow_statement(
         GROUP BY cp_code, cp_name, cp_type, cp_section, cash_code, cash_name
         ORDER BY cp_code
         """,
-        [from_date, to_date, currency],
+        [from_date, to_date, currency, ledger_code],
     ).fetchall()
 
     sections: dict[str, dict[str, Decimal]] = {
@@ -721,11 +760,12 @@ def get_vas_report_package(
     to_date: date,
     currency: str = "VND",
     company_code: str = "PSP_VN",
+    ledger_code: str = "VAS",
 ) -> VASReportPackage:
-    trial_balance = get_trial_balance(conn, as_of=to_date, currency=currency)
-    balance_sheet = get_balance_sheet(conn, as_of=to_date, currency=currency)
-    income_statement = get_income_statement(conn, from_date=from_date, to_date=to_date, currency=currency)
-    cash_flow = get_cash_flow_statement(conn, from_date=from_date, to_date=to_date, currency=currency)
+    trial_balance = get_trial_balance(conn, as_of=to_date, currency=currency, company_code=company_code, ledger_code=ledger_code)
+    balance_sheet = get_balance_sheet(conn, as_of=to_date, currency=currency, ledger_code=ledger_code)
+    income_statement = get_income_statement(conn, from_date=from_date, to_date=to_date, currency=currency, ledger_code=ledger_code)
+    cash_flow = get_cash_flow_statement(conn, from_date=from_date, to_date=to_date, currency=currency, ledger_code=ledger_code)
     mappings = get_vas_mappings(conn)
     return VASReportPackage(
         company_code=company_code,
@@ -1517,6 +1557,7 @@ def _normalize_entry_header(conn: duckdb.DuckDBPyConnection, entry: JournalEntry
     posting_date = entry.posting_date or entry.entry_date
     document_date = entry.document_date or entry.entry_date
     reference = entry.reference or _generate_journal_reference(conn, entry.company_code or "PSP_VN", posting_date)
+    ledger_code = (entry.ledger_code or "VAS").upper()
     return entry.model_copy(
         update={
             "entry_date": posting_date,
@@ -1525,6 +1566,9 @@ def _normalize_entry_header(conn: duckdb.DuckDBPyConnection, entry: JournalEntry
             "reference": reference,
             "company_code": entry.company_code or "PSP_VN",
             "business_area": entry.business_area or "PAYMENTS",
+            "document_type": (entry.document_type or "SA").upper(),
+            "ledger_code": ledger_code,
+            "lines": [line.model_copy(update={"ledger_code": line.ledger_code or ledger_code}) for line in entry.lines],
         }
     )
 
@@ -1536,6 +1580,133 @@ def _generate_journal_reference(conn: duckdb.DuckDBPyConnection, company_code: s
         [f"{prefix}-%"],
     ).fetchone()[0]
     return f"{prefix}-{int(count or 0) + 1:06d}"
+
+
+def _next_document_number(
+    conn: duckdb.DuckDBPyConnection,
+    company_code: str,
+    fiscal_year: int,
+    document_type: str,
+) -> str:
+    dtype = (document_type or "SA").upper()
+    company = company_code or "PSP_VN"
+    row = conn.execute(
+        """
+        SELECT prefix, current_number, to_number
+        FROM fi_number_ranges
+        WHERE company_code = ? AND fiscal_year = ? AND document_type = ?
+        """,
+        [company, fiscal_year, dtype],
+    ).fetchone()
+    if row:
+        prefix, current_number, to_number = row
+        next_number = int(current_number or 0) + 1
+        if next_number > int(to_number or 999999999):
+            raise ValueError(f"Number range exhausted for {company}/{fiscal_year}/{dtype}")
+    else:
+        prefix = f"{company}-{fiscal_year}-{dtype}-"
+        next_number = 1
+
+    conn.execute(
+        """
+        DELETE FROM fi_number_ranges
+        WHERE company_code = ? AND fiscal_year = ? AND document_type = ?
+        """,
+        [company, fiscal_year, dtype],
+    )
+    conn.execute(
+        """
+        INSERT INTO fi_number_ranges (company_code, fiscal_year, document_type, prefix, current_number)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        [company, fiscal_year, dtype, prefix, next_number],
+    )
+    return f"{prefix}{next_number:06d}"
+
+
+def _account_type_for_id(conn: duckdb.DuckDBPyConnection, account_id: UUID) -> str:
+    row = conn.execute("SELECT account_type FROM accounts WHERE id = ?", [account_id]).fetchone()
+    if not row:
+        raise ValueError(f"Account id khong ton tai: {account_id}")
+    return row[0]
+
+
+def _default_posting_key(account_type: str, debit: Decimal, credit: Decimal) -> str:
+    direction = "DEBIT" if _as_decimal(debit) > 0 else "CREDIT"
+    normalized = (account_type or "GL").upper()
+    if normalized == "ASSET":
+        return "01" if direction == "DEBIT" else "11"
+    if normalized == "LIABILITY":
+        return "21" if direction == "DEBIT" else "31"
+    return "40" if direction == "DEBIT" else "50"
+
+
+def _validate_posting_key(
+    conn: duckdb.DuckDBPyConnection,
+    posting_key: str,
+    account_type: str,
+    debit: Decimal,
+    credit: Decimal,
+) -> None:
+    row = conn.execute(
+        "SELECT debit_credit, allowed_account_type FROM posting_keys WHERE code = ? AND is_active = TRUE",
+        [posting_key],
+    ).fetchone()
+    if not row:
+        raise ValueError(f"Posting key khong hop le: {posting_key}")
+    expected_direction, allowed_type = row
+    actual_direction = "DEBIT" if _as_decimal(debit) > 0 else "CREDIT"
+    if expected_direction != actual_direction:
+        raise ValueError(f"Posting key {posting_key} requires {expected_direction}, got {actual_direction}")
+    if allowed_type != "GL" and allowed_type != (account_type or "").upper():
+        raise ValueError(f"Posting key {posting_key} cannot post account type {account_type}")
+
+
+def _create_co_document_for_fi(
+    conn: duckdb.DuckDBPyConnection,
+    entry: JournalEntryCreate,
+    entry_id: UUID,
+    document_number: str,
+    line_ids: list[UUID],
+    created_by: str,
+) -> None:
+    co_rows = []
+    for line_id, line in zip(line_ids, entry.lines, strict=False):
+        if not (line.cost_center_code or line.profit_center_code or line.internal_order_code):
+            continue
+        account = conn.execute("SELECT code FROM accounts WHERE id = ?", [line.account_id]).fetchone()
+        amount = _as_decimal(line.debit) - _as_decimal(line.credit)
+        co_rows.append(
+            [
+                uuid4(), line_id, None, line.cost_center_code, account[0] if account else None,
+                line.internal_order_code, None, Decimal("0"), abs(amount), line.currency,
+            ]
+        )
+    if not co_rows:
+        return
+    co_document_id = uuid4()
+    conn.execute(
+        """
+        INSERT INTO co_documents (
+            id, co_document_number, source_fi_document_number, document_date,
+            posting_date, created_by, status
+        ) VALUES (?, ?, ?, ?, ?, ?, 'POSTED')
+        """,
+        [
+            co_document_id, f"CO-{document_number}", document_number,
+            entry.document_date, entry.posting_date, created_by,
+        ],
+    )
+    conn.executemany(
+        """
+        INSERT INTO co_document_lines (
+            id, co_document_id, fi_journal_line_id, sender_cost_center,
+            receiver_cost_center, cost_element, internal_order_code,
+            activity_type, quantity, amount, currency
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        [[row[0], co_document_id, *row[1:]] for row in co_rows],
+    )
 
 
 def _get_open_period_id(conn: duckdb.DuckDBPyConnection, entry_date: date) -> UUID:
@@ -1601,32 +1772,50 @@ def _insert_lines(
     conn: duckdb.DuckDBPyConnection,
     entry_id: UUID,
     lines: list[JournalLineCreate],
-) -> None:
-    rows = [
-        [uuid4(), entry_id, line.account_id, _as_decimal(line.debit),
-         _as_decimal(line.credit), line.currency, _as_decimal(line.exchange_rate), line.memo,
-         line.source_document_type, line.source_document_id]
-        for line in lines
-    ]
+) -> list[UUID]:
+    rows = []
+    line_ids: list[UUID] = []
+    for idx, line in enumerate(lines, start=1):
+        line_id = uuid4()
+        line_ids.append(line_id)
+        account_type = line.account_type or _account_type_for_id(conn, line.account_id)
+        posting_key = line.posting_key or _default_posting_key(account_type, line.debit, line.credit)
+        _validate_posting_key(conn, posting_key, account_type, line.debit, line.credit)
+        rows.append(
+            [
+                line_id, entry_id, line.account_id, _as_decimal(line.debit),
+                _as_decimal(line.credit), line.currency, _as_decimal(line.exchange_rate), line.memo,
+                line.source_document_type, line.source_document_id, posting_key,
+                line.line_item_no or idx, account_type, line.open_item_managed,
+                line.ledger_code or "VAS", line.cost_center_code, line.profit_center_code,
+                line.internal_order_code, line.tax_code,
+            ]
+        )
     conn.executemany(
         """
         INSERT INTO journal_lines (
             id, entry_id, account_id, debit, credit, currency, exchange_rate, memo,
-            source_document_type, source_document_id
+            source_document_type, source_document_id, posting_key, line_item_no,
+            account_type, open_item_managed, ledger_code, cost_center_code,
+            profit_center_code, internal_order_code, tax_code
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         rows,
     )
+    return line_ids
 
 
 def _fetch_lines(conn: duckdb.DuckDBPyConnection, entry_id: UUID) -> list[JournalLine]:
     rows = conn.execute(
         """
         SELECT id, entry_id, account_id, debit, credit, currency, exchange_rate, memo,
-               source_document_type, source_document_id
+               source_document_type, source_document_id, posting_key, line_item_no,
+               account_type, open_item_managed, ledger_code, cost_center_code,
+               profit_center_code, internal_order_code, tax_code
         FROM journal_lines
         WHERE entry_id = ?
+        ORDER BY COALESCE(line_item_no, 999999), id
         """,
         [entry_id],
     ).fetchall()
@@ -1636,6 +1825,10 @@ def _fetch_lines(conn: duckdb.DuckDBPyConnection, entry_id: UUID) -> list[Journa
             debit=_as_decimal(r[3]), credit=_as_decimal(r[4]),
             currency=r[5], exchange_rate=_as_decimal(r[6]), memo=r[7],
             source_document_type=r[8], source_document_id=r[9],
+            posting_key=r[10], line_item_no=r[11], account_type=r[12],
+            open_item_managed=bool(r[13]), ledger_code=r[14] or "VAS",
+            cost_center_code=r[15], profit_center_code=r[16],
+            internal_order_code=r[17], tax_code=r[18],
         )
         for r in rows
     ]
@@ -1651,6 +1844,15 @@ def _build_entry_response(
     approval_level: str | None = None,
 ) -> JournalEntry:
     lines = _fetch_lines(conn, entry_id)
+    header = conn.execute(
+        """
+        SELECT document_number, document_type, fiscal_year, ledger_code,
+               reversal_reason_code, reversal_date, original_document_number
+        FROM journal_entries
+        WHERE id = ?
+        """,
+        [entry_id],
+    ).fetchone()
     return JournalEntry(
         id=entry_id, entry_date=entry.entry_date, document_date=entry.document_date,
         reference=entry.reference, description=entry.description,
@@ -1659,6 +1861,13 @@ def _build_entry_response(
         fiscal_period_id=_get_open_period_id(conn, entry.entry_date),
         company_code=entry.company_code,
         business_area=entry.business_area,
+        document_number=header[0] if header else None,
+        document_type=header[1] if header else entry.document_type,
+        fiscal_year=header[2] if header else entry.entry_date.year,
+        ledger_code=header[3] if header else entry.ledger_code,
+        reversal_reason_code=header[4] if header else entry.reversal_reason_code,
+        reversal_date=header[5] if header else None,
+        original_document_number=header[6] if header else None,
         approval_level_required=approval_level,
         created_at=created_at, lines=lines,
     )
@@ -1694,12 +1903,13 @@ def _posted_account_balances(
     as_of: date,
     currency: str,
     from_date: date | None = None,
+    ledger_code: str = "VAS",
 ) -> list[dict[str, Decimal | str]]:
     date_filter = "AND je.entry_date <= ?"
-    params: list = [currency, as_of]
+    params: list = [currency, as_of, ledger_code]
     if from_date is not None:
         date_filter = "AND je.entry_date BETWEEN ? AND ?"
-        params = [currency, from_date, as_of]
+        params = [currency, from_date, as_of, ledger_code]
     rows = conn.execute(
         f"""
         SELECT a.code, a.name, a.account_type,
@@ -1710,6 +1920,7 @@ def _posted_account_balances(
         LEFT JOIN journal_entries je ON jl.entry_id = je.id
             AND je.status = 'POSTED'
             {date_filter}
+            AND COALESCE(jl.ledger_code, je.ledger_code, 'VAS') = ?
         WHERE a.is_active = TRUE
         GROUP BY a.code, a.name, a.account_type
         ORDER BY a.code

@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo } from "react";
+import Link from "next/link";
 
 import AmountDisplay from "../../../components/shared/AmountDisplay";
 import ConfirmDialog from "../../../components/shared/ConfirmDialog";
@@ -175,7 +176,7 @@ function BillActions({ bill }: { bill: Bill }) {
   if (bill.status === "APPROVED") {
     return <ConfirmDialog trigger={<Button size="sm" variant="import">Đã trả</Button>} title="Xác nhận đã trả" description="Bill sẽ được hạch toán thanh toán qua ledger service." onConfirm={() => markPaid.mutateAsync()} isLoading={markPaid.isPending} />;
   }
-  if (bill.status === "PAID") return <a href="/finance/dashboard" className="bt xs ghost">Xem JV</a>;
+  if (bill.status === "PAID") return <Link href="/finance/dashboard" className="bt xs ghost">Xem JV</Link>;
   return null;
 }
 

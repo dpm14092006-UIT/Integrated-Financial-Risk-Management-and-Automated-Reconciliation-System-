@@ -19,7 +19,7 @@ interface SidebarProps {
   title?: string;
 }
 
-export default function Sidebar({ items, theme = "finance", title = "SENTINEL ERP" }: SidebarProps) {
+export default function Sidebar({ items, theme = "finance", title = "IFRMARS" }: SidebarProps) {
   const dark = theme === "cfo";
   return (
     <aside className={dark ? "bg-cfo-bg1 border-r border-cfo-border py-3" : "bg-fin-bg1 border-r border-fin-border py-3"}>

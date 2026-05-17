@@ -1,6 +1,7 @@
 ﻿"use client";
 
 import { useCallback, useState } from "react";
+import Link from "next/link";
 import { Upload, CheckCircle2, AlertTriangle, Download, Cpu, ArrowRight } from "lucide-react";
 
 interface ImportResult {
@@ -15,16 +16,72 @@ interface ImportResult {
   sample_refs: string[];
 }
 
+interface ImportJob {
+  job_id: string;
+  status: "QUEUED" | "RUNNING" | "COMPLETED" | "FAILED";
+  phase: string;
+  file_name: string;
+  import_batch_id: string;
+  parquet_rows: number;
+  imported: number;
+  skipped: number;
+  progress: number;
+  message?: string | null;
+  result?: ImportResult | null;
+}
+
+function signalImportProgress(job: ImportJob) {
+  const payload = JSON.stringify({
+    job_id: job.job_id,
+    status: job.status,
+    phase: job.phase,
+    imported: job.imported,
+    skipped: job.skipped,
+    parquet_rows: job.parquet_rows,
+    at: Date.now(),
+  });
+  window.localStorage.setItem("ifrmars:transactions:import-progress", payload);
+  window.dispatchEvent(new CustomEvent("ifrmars:transactions:import-progress", { detail: job }));
+}
+
 export default function TransactionImportPage() {
   const [file, setFile] = useState<File | null>(null);
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<ImportResult | null>(null);
+  const [job, setJob] = useState<ImportJob | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const onFile = useCallback((selected?: File) => {
     setFile(selected ?? null);
     setResult(null);
+    setJob(null);
     setError(null);
+  }, []);
+
+  const pollJob = useCallback(async (jobId: string) => {
+    for (;;) {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      const resp = await fetch(`/api/v1/transactions/imports/${jobId}`, { cache: "no-store" });
+      const payload = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(payload.detail ?? `HTTP ${resp.status}`);
+      const nextJob = payload as ImportJob;
+      setJob(nextJob);
+      signalImportProgress(nextJob);
+      if (nextJob.status === "COMPLETED") {
+        const finalResult = nextJob.result;
+        if (finalResult) {
+          setResult(finalResult);
+          window.localStorage.setItem(
+            "ifrmars:transactions:last-import",
+            JSON.stringify({ imported: finalResult.imported ?? 0, at: Date.now() })
+          );
+        }
+        return;
+      }
+      if (nextJob.status === "FAILED") {
+        throw new Error(nextJob.message ?? "Import job failed");
+      }
+    }
   }, []);
 
   const doImport = useCallback(async () => {
@@ -32,6 +89,7 @@ export default function TransactionImportPage() {
     setLoading(true);
     setError(null);
     setResult(null);
+    setJob(null);
     try {
       const form = new FormData();
       form.append("file", file);
@@ -41,17 +99,16 @@ export default function TransactionImportPage() {
       });
       const payload = await resp.json().catch(() => ({}));
       if (!resp.ok) throw new Error(payload.detail ?? `HTTP ${resp.status}`);
-      setResult(payload as ImportResult);
-      window.localStorage.setItem(
-        "sentinel:transactions:last-import",
-        JSON.stringify({ imported: payload.imported ?? 0, at: Date.now() })
-      );
+      const startedJob = payload as ImportJob;
+      setJob(startedJob);
+      signalImportProgress(startedJob);
+      await pollJob(startedJob.job_id);
     } catch (e) {
       setError((e as Error).message);
     } finally {
       setLoading(false);
     }
-  }, [file]);
+  }, [file, pollJob]);
 
   return (
     <>
@@ -66,9 +123,9 @@ export default function TransactionImportPage() {
           <button className="bt ghost" type="button" onClick={downloadGeneratedCsv}>
             <Download size={14} /> Tải file mẫu 500 dòng
           </button>
-          <a className="bt blue" href="/executive/transaction-monitor?scope=imported">
+          <Link className="bt blue" href="/executive/transaction-monitor?scope=imported">
             Mở Transaction Monitor <ArrowRight size={14} />
-          </a>
+          </Link>
         </div>
       </div>
 
@@ -107,8 +164,23 @@ export default function TransactionImportPage() {
                   <div style={{ color: "var(--muted)", fontSize: 12 }}>{(file.size / 1024).toFixed(1)} KB</div>
                 </div>
                 <button className="bt blue" onClick={() => void doImport()} disabled={loading}>
-                  {loading ? "Đang import & scoring..." : "Import & chạy AI engine"}
+                  {loading ? "Đang chạy nền..." : "Import & chạy AI engine"}
                 </button>
+              </div>
+            )}
+
+            {job && (
+              <div style={{ marginTop: 16, border: "1px solid var(--border)", borderRadius: 8, padding: 12, background: "var(--bg1)" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", gap: 12, fontSize: 12, color: "var(--muted)", marginBottom: 8 }}>
+                  <span>{phaseLabel(job.phase)}</span>
+                  <span>{Math.round(job.progress * 100)}%</span>
+                </div>
+                <div style={{ height: 8, borderRadius: 999, background: "var(--border)", overflow: "hidden" }}>
+                  <div style={{ height: "100%", width: `${Math.max(2, Math.round(job.progress * 100))}%`, background: "var(--blue)", transition: "width .25s ease" }} />
+                </div>
+                <div style={{ marginTop: 8, color: "var(--muted)", fontSize: 12 }}>
+                  {job.message ?? `${job.imported + job.skipped}/${job.parquet_rows} dòng`}
+                </div>
               </div>
             )}
 
@@ -141,7 +213,7 @@ export default function TransactionImportPage() {
                 <Metric label="LOW auto" value={result.low_auto_approved} tone="green" />
                 <Metric label="MEDIUM finance" value={result.medium_finance_review} tone="blue" />
                 <Metric label="HIGH CFO" value={result.high_cfo_review} tone="amber" />
-                <Metric label="CRITICAL CFO" value={result.critical_cfo_review} tone="red" />
+                <Metric label="CRITICAL compliance" value={result.critical_cfo_review} tone="red" />
               </div>
               <div style={{ marginTop: 16, display: "flex", gap: 10, alignItems: "center", color: result.imported > 0 ? "var(--green)" : "#a16207", fontSize: 13, lineHeight: 1.5 }}>
                 {result.imported > 0 ? <CheckCircle2 size={16} /> : <AlertTriangle size={16} />}
@@ -160,6 +232,17 @@ export default function TransactionImportPage() {
       </div>
     </>
   );
+}
+
+function phaseLabel(phase: string) {
+  const labels: Record<string, string> = {
+    queued: "Đã nhận file",
+    importing: "Đang import giao dịch",
+    scoring: "Đang scoring AI theo batch",
+    completed: "Hoàn tất",
+    failed: "Lỗi import",
+  };
+  return labels[phase] ?? phase;
 }
 
 function FlowStep({ title, text, icon }: { title: string; text: string; icon?: "ai" }) {

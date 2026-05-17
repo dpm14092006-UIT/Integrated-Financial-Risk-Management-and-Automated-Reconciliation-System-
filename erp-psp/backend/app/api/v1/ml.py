@@ -643,3 +643,325 @@ async def drift_history(
         }
         for r in rows
     ]
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# Phase 4 Advanced AI endpoints
+# ═════════════════════════════════════════════════════════════════════════════
+
+from app.services import ai_advanced_service, ai_phase4_service
+from decimal import Decimal
+
+
+class DiversityCheckRequest(BaseModel):
+    scores_by_model: dict[str, list[float]]
+    decision_threshold: float = Field(default=0.5, ge=0.0, le=1.0)
+
+
+class CounterfactualRequest(BaseModel):
+    instance_features: dict[str, float]
+    original_score: float
+    target_threshold: float = 0.5
+    direction: str = Field(default="DECREASE", description="DECREASE | INCREASE")
+    immutable_features: list[str] = Field(default_factory=list)
+
+
+class VietnamesePatternsRequest(BaseModel):
+    transaction_id: str
+    counterparty_account: str
+    counterparty_bank: str | None = None
+    amount: float
+    currency: str = "VND"
+    channel: str = "FIAT"
+    raw_payload: dict[str, Any] | None = None
+
+
+class AdversarialCheckRequest(BaseModel):
+    counterparty_account: str
+    amount: float
+    currency: str = "VND"
+
+
+class TemporalFeatureRequest(BaseModel):
+    counterparty_account: str
+    window_hours: int = 168
+    max_sequence_length: int = 50
+
+
+class BiometricsRequest(BaseModel):
+    user_agent: str | None = None
+    canvas_hash: str | None = None
+    screen_resolution: str | None = None
+    timezone_offset: int | None = None
+    ip_address: str | None = None
+    ip_country: str | None = None
+    is_vpn: bool = False
+    is_tor: bool = False
+    keystroke_dwell_ms_avg: float | None = None
+    keystroke_flight_ms_avg: float | None = None
+    mouse_velocity_avg: float | None = None
+    session_duration_seconds: int | None = None
+
+
+class StreamingIngestRequest(BaseModel):
+    account: str
+    amount: float
+    currency: str = "VND"
+
+
+class ThresholdTuningRequest(BaseModel):
+    historical_scores: list[float]
+    historical_labels: list[int]
+    n_trials: int = 30
+
+
+class FederatedAggregateRequest(BaseModel):
+    updates: list[dict]
+    differential_privacy_epsilon: float = 1.0
+
+
+# Gap 14: Ensemble diversity
+@router.post("/diversity-check", summary="Ensemble diversity monitor (kappa, correlation)")
+async def check_ensemble_diversity(
+    payload: DiversityCheckRequest,
+    _user: Annotated[dict, Depends(get_current_user)],
+) -> dict:
+    report = ai_advanced_service.compute_ensemble_diversity(
+        payload.scores_by_model,
+        decision_threshold=payload.decision_threshold,
+    )
+    return {
+        "sub_models": report.sub_models,
+        "pairwise_kappa": report.pairwise_kappa,
+        "pairwise_correlation": report.pairwise_correlation,
+        "disagreement_rate": report.disagreement_rate,
+        "avg_kappa": report.avg_kappa,
+        "severity": report.severity,
+        "findings": report.findings,
+    }
+
+
+# Gap 7: Counterfactual explanation
+@router.post("/explain/counterfactual", summary="Generate counterfactual explanation")
+async def explain_counterfactual(
+    payload: CounterfactualRequest,
+    _user: Annotated[dict, Depends(get_current_user)],
+) -> dict:
+    """Generate 'what would change the decision?' explanation.
+
+    Note: actual counterfactual requires a callable score function — for the
+    HTTP API we use a simple linear surrogate based on instance features.
+    Production deployments inject the real model.
+    """
+    def linear_surrogate(features: dict) -> float:
+        # Stub: returns weighted sum normalized. Real deployment hooks the model.
+        if not features:
+            return 0.0
+        return sum(features.values()) / max(len(features), 1)
+
+    cf = ai_advanced_service.generate_counterfactual(
+        payload.instance_features,
+        original_score=payload.original_score,
+        score_function=linear_surrogate,
+        target_threshold=payload.target_threshold,
+        direction=payload.direction,
+        immutable_features=set(payload.immutable_features),
+    )
+    return {
+        "original_score": cf.original_score,
+        "target_score": cf.target_score,
+        "changes": {k: {"original": v[0], "new": v[1]} for k, v in cf.changes.items()},
+        "explanation_text": cf.explanation_text,
+        "iterations": cf.iterations,
+    }
+
+
+# Gap 11: Vietnamese fraud patterns
+@router.post("/patterns/vietnamese", summary="Detect Vietnamese-specific fraud patterns")
+async def detect_vietnamese_patterns(
+    payload: VietnamesePatternsRequest,
+    conn: Annotated[duckdb.DuckDBPyConnection, Depends(get_db)],
+    _user: Annotated[dict, Depends(get_current_user)],
+) -> dict:
+    flags = ai_advanced_service.detect_all_vietnamese_patterns(
+        conn,
+        transaction_id=payload.transaction_id,
+        counterparty_account=payload.counterparty_account,
+        counterparty_bank=payload.counterparty_bank,
+        amount=Decimal(str(payload.amount)),
+        currency=payload.currency,
+        channel=payload.channel,
+        raw_payload=payload.raw_payload,
+    )
+    return {
+        "transaction_id": payload.transaction_id,
+        "flag_count": len(flags),
+        "flags": [
+            {
+                "pattern": f.pattern, "severity": f.severity,
+                "description": f.description, "evidence": f.evidence,
+            }
+            for f in flags
+        ],
+    }
+
+
+# Gap 8: Fairness auditing
+@router.get("/fairness", summary="Fairness audit per merchant segment")
+async def fairness_audit(
+    conn: Annotated[duckdb.DuckDBPyConnection, Depends(get_db)],
+    _user: Annotated[dict, Depends(get_current_user)],
+    segment_by: str = "merchant_code",
+    days: int = 30,
+    min_sample_per_segment: int = 20,
+) -> dict:
+    report = ai_advanced_service.compute_fairness_per_segment(
+        conn, segment_by=segment_by, days=days,
+        min_sample_per_segment=min_sample_per_segment,
+    )
+    return {
+        "segment_by": report.segment_by,
+        "segments": report.segments,
+        "max_fp_rate_gap": report.max_fp_rate_gap,
+        "max_fn_rate_gap": report.max_fn_rate_gap,
+        "severity": report.severity,
+        "findings": report.findings,
+    }
+
+
+# Gap 6: Active learning candidates
+@router.get("/active-learning/candidates", summary="Pick uncertain transactions for analyst review")
+async def active_learning_candidates(
+    conn: Annotated[duckdb.DuckDBPyConnection, Depends(get_db)],
+    _user: Annotated[dict, Depends(get_current_user)],
+    budget: int = 50,
+    days: int = 7,
+) -> list[dict]:
+    return ai_advanced_service.select_active_learning_candidates(
+        conn, budget=budget, days=days,
+    )
+
+
+# Gap 1: Adversarial detection
+@router.post("/adversarial/check", summary="Check transaction for evasion attack signatures")
+async def adversarial_check(
+    payload: AdversarialCheckRequest,
+    conn: Annotated[duckdb.DuckDBPyConnection, Depends(get_db)],
+    _user: Annotated[dict, Depends(get_current_user)],
+) -> dict:
+    result = ai_advanced_service.detect_evasion_attempt(
+        conn,
+        counterparty_account=payload.counterparty_account,
+        amount=Decimal(str(payload.amount)),
+        currency=payload.currency,
+    )
+    return {
+        "is_adversarial": result.is_adversarial,
+        "score": result.score,
+        "indicators": result.indicators,
+    }
+
+
+# Gap 2: Temporal features
+@router.post("/features/temporal", summary="Extract sequential/temporal features for an account")
+async def get_temporal_features(
+    payload: TemporalFeatureRequest,
+    conn: Annotated[duckdb.DuckDBPyConnection, Depends(get_db)],
+    _user: Annotated[dict, Depends(get_current_user)],
+) -> dict:
+    feats = ai_phase4_service.extract_temporal_features(
+        conn,
+        counterparty_account=payload.counterparty_account,
+        window_hours=payload.window_hours,
+        max_sequence_length=payload.max_sequence_length,
+    )
+    anomaly = ai_phase4_service.temporal_anomaly_score(feats)
+    return {
+        "account": feats.account,
+        "sequence_length": feats.sequence_length,
+        "amount_sequence": feats.amount_sequence,
+        "interval_sequence": feats.interval_sequence,
+        "velocity_trend": feats.velocity_trend,
+        "amount_volatility": feats.amount_volatility,
+        "cyclic_hour_features": feats.cyclic_hour_features,
+        "cyclic_dow_features": feats.cyclic_dow_features,
+        "burst_score": feats.burst_score,
+        "novelty_score": feats.novelty_score,
+        "temporal_anomaly_score": anomaly,
+    }
+
+
+# Gap 5: Device biometrics
+@router.post("/biometrics/score", summary="Compute device/behavioral risk score")
+async def biometrics_score(
+    payload: BiometricsRequest,
+    _user: Annotated[dict, Depends(get_current_user)],
+) -> dict:
+    fp = ai_phase4_service.DeviceFingerprint(**payload.model_dump())
+    score, reasons = ai_phase4_service.compute_device_risk_score(fp)
+    return {
+        "device_risk_score": score,
+        "reason_codes": reasons,
+        "fingerprint_hash": ai_phase4_service.fingerprint_hash(fp),
+    }
+
+
+# Gap 4: Streaming feature store
+@router.post("/streaming/ingest", summary="Ingest streaming transaction event")
+async def streaming_ingest(
+    payload: StreamingIngestRequest,
+    _user: Annotated[dict, Depends(get_current_user)],
+) -> dict:
+    store = ai_phase4_service.get_stream_store()
+    store.ingest(account=payload.account, amount=payload.amount, currency=payload.currency)
+    return {"status": "ingested", "account": payload.account}
+
+
+@router.get("/streaming/features/{account}", summary="Get streaming window features for account")
+async def streaming_features(
+    account: str,
+    _user: Annotated[dict, Depends(get_current_user)],
+) -> dict:
+    store = ai_phase4_service.get_stream_store()
+    return {"account": account, "features": store.get_features(account)}
+
+
+# Gap 9: AutoML threshold tuning
+@router.post("/automl/tune-threshold", summary="Random-search optimal decision threshold")
+async def tune_threshold(
+    payload: ThresholdTuningRequest,
+    _user: Annotated[dict, Depends(get_current_user)],
+) -> dict:
+    return ai_phase4_service.random_search_thresholds(
+        payload.historical_scores, payload.historical_labels,
+        n_trials=payload.n_trials,
+    )
+
+
+# Gap 13: Federated learning aggregation
+@router.post("/federated/aggregate", summary="Aggregate federated model updates (FedAvg + DP)")
+async def federated_aggregate(
+    payload: FederatedAggregateRequest,
+    _user: Annotated[dict, Depends(get_current_user)],
+) -> dict:
+    from datetime import datetime, timezone
+    updates_list = [
+        ai_phase4_service.FederatedUpdate(
+            partner_id=u.get("partner_id", "unknown"),
+            weights=u.get("weights", []),
+            num_samples=u.get("num_samples", 0),
+            submitted_at=datetime.now(timezone.utc),
+        )
+        for u in payload.updates
+    ]
+    try:
+        agg, meta = ai_phase4_service.aggregate_federated_updates(
+            updates_list,
+            differential_privacy_epsilon=payload.differential_privacy_epsilon,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+    return {"aggregated_weights": agg, "metadata": meta}

@@ -1,6 +1,6 @@
 ﻿"use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   BarChart, Bar, Cell, ResponsiveContainer,
@@ -57,6 +57,8 @@ interface SummaryResp {
   risk: Record<RiskLevel | "UNSCORED", number>;
   workflow: {
     CFO_REVIEW?: number;
+    COMPLIANCE_REVIEW?: number;
+    IN_WORKLIST?: number;
     ESCALATED?: number;
     RESOLVED?: number;
   };
@@ -539,11 +541,21 @@ export default function TransactionMonitorPage() {
   const [toast, setToast] = useState<{ msg: string; ok: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
   const hasLoadedRef = useRef(false);
   const lastRiskAlertEvent = useRealtimeStore((s) => s.lastRiskAlertEvent);
+  const lastRiskAlertEventId = lastRiskAlertEvent?.event_id;
+  const lastRiskAlertTransactionId = lastRiskAlertEvent?.transaction_id;
+  const lastTransactionImportEvent = useRealtimeStore((s) => s.lastTransactionImportEvent);
+  const lastTransactionImportEventId = lastTransactionImportEvent?.event_id;
+  const lastTransactionImportImported = lastTransactionImportEvent?.imported;
 
-  const load = async () => {
-    if (!hasLoadedRef.current) setLoading(true);
+  const load = useCallback(async ({ background = false }: { background?: boolean } = {}) => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    if (!hasLoadedRef.current && !background) setLoading(true);
     try {
       const params = new URLSearchParams({
         limit: "500",
@@ -554,8 +566,8 @@ export default function TransactionMonitorPage() {
       if (scope === "IMPORTED") params.set("classification", "TEST_IMPORT");
       if (scope === "IMPORTED") summaryParams.set("classification", "TEST_IMPORT");
       const [resp, summaryResp] = await Promise.all([
-        fetch(`/api/v1/transactions?${params}`, { cache: "no-store" }),
-        fetch(`/api/v1/transactions/summary?${summaryParams}`, { cache: "no-store" }),
+        fetch(`/api/v1/transactions?${params}`, { cache: "no-store", signal: controller.signal }),
+        fetch(`/api/v1/transactions/summary?${summaryParams}`, { cache: "no-store", signal: controller.signal }),
       ]);
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       if (!summaryResp.ok) throw new Error(`summary HTTP ${summaryResp.status}`);
@@ -563,31 +575,92 @@ export default function TransactionMonitorPage() {
         resp.json() as Promise<TxnsResp>,
         summaryResp.json() as Promise<SummaryResp>,
       ]);
+      if (controller.signal.aborted) return;
       setData(json);
       setSummary(summaryJson);
       hasLoadedRef.current = true;
       setLastUpdate(new Date());
       setError(null);
     } catch (e) {
+      if ((e as Error).name === "AbortError") return;
       setError((e as Error).message);
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
-  };
-
-  useEffect(() => {
-    void load();
-    intervalRef.current = setInterval(() => {
-      if (document.visibilityState === "visible") void load();
-    }, 10_000);
-    return () => { if (intervalRef.current) clearInterval(intervalRef.current); };
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scope]);
 
+  const scheduleRealtimeRefresh = useCallback(() => {
+    if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
+    refreshTimerRef.current = setTimeout(() => {
+      if (document.visibilityState === "visible") void load({ background: true });
+    }, 750);
+  }, [load]);
+
   useEffect(() => {
-    if (lastRiskAlertEvent) void load();
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lastRiskAlertEvent?.event_id, lastRiskAlertEvent?.transaction_id]);
+    hasLoadedRef.current = false;
+    void load();
+    intervalRef.current = setInterval(() => {
+      if (document.visibilityState === "visible") void load({ background: true });
+    }, 60_000);
+    return () => {
+      if (intervalRef.current) clearInterval(intervalRef.current);
+      abortRef.current?.abort();
+    };
+  }, [load]);
+
+  useEffect(() => {
+    if (lastRiskAlertEventId || lastRiskAlertTransactionId) scheduleRealtimeRefresh();
+  }, [lastRiskAlertEventId, lastRiskAlertTransactionId, scheduleRealtimeRefresh]);
+
+  useEffect(() => {
+    if (!lastTransactionImportEvent) return;
+    scheduleRealtimeRefresh();
+    if (lastTransactionImportEvent.status === "COMPLETED") {
+      setToast({ msg: `Import hoàn tất: ${fmt(lastTransactionImportEvent.imported)} giao dịch`, ok: true });
+    } else if (lastTransactionImportEvent.status === "RUNNING" && lastTransactionImportEvent.imported > 0) {
+      setToast({
+        msg: `Import đang chạy: ${fmt(lastTransactionImportEvent.imported)}/${fmt(lastTransactionImportEvent.parquet_rows)} giao dịch`,
+        ok: true,
+      });
+    }
+  }, [lastTransactionImportEvent, lastTransactionImportEventId, lastTransactionImportImported, scheduleRealtimeRefresh]);
+
+  useEffect(() => {
+    const onImportProgress = (event: StorageEvent | Event) => {
+      let payload: { status?: string; imported?: number; parquet_rows?: number } | null = null;
+      if ("key" in event) {
+        if (event.key !== "ifrmars:transactions:import-progress") return;
+        if (!event.newValue) return;
+        try {
+          payload = JSON.parse(event.newValue) as { status?: string; imported?: number; parquet_rows?: number };
+        } catch {
+          payload = null;
+        }
+      } else {
+        payload = (event as CustomEvent).detail as { status?: string; imported?: number; parquet_rows?: number };
+      }
+      scheduleRealtimeRefresh();
+      if (!payload) return;
+      if (payload.status === "COMPLETED") {
+        setToast({ msg: `Import hoàn tất: ${fmt(Number(payload.imported ?? 0))} giao dịch`, ok: true });
+      } else if (payload.status === "RUNNING" && Number(payload.imported ?? 0) > 0) {
+        setToast({
+          msg: `Import đang chạy: ${fmt(Number(payload.imported ?? 0))}/${fmt(Number(payload.parquet_rows ?? 0))} giao dịch`,
+          ok: true,
+        });
+      }
+    };
+    window.addEventListener("storage", onImportProgress);
+    window.addEventListener("ifrmars:transactions:import-progress", onImportProgress);
+    return () => {
+      window.removeEventListener("storage", onImportProgress);
+      window.removeEventListener("ifrmars:transactions:import-progress", onImportProgress);
+    };
+  }, [scheduleRealtimeRefresh]);
+
+  useEffect(() => () => {
+    if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
+  }, []);
 
   useEffect(() => {
     if (!selectedTxn) return;
@@ -608,6 +681,8 @@ export default function TransactionMonitorPage() {
       return {
         critical, high, medium, low, unscored,
         cfoReview: summary.workflow.CFO_REVIEW ?? 0,
+        complianceReview: summary.workflow.COMPLIANCE_REVIEW ?? 0,
+        financeWorklist: summary.workflow.IN_WORKLIST ?? 0,
         escalated: summary.workflow.ESCALATED ?? 0,
         resolved: summary.workflow.RESOLVED ?? 0,
         total: summary.total,
@@ -616,7 +691,7 @@ export default function TransactionMonitorPage() {
       };
     }
     let critical = 0, high = 0, medium = 0, low = 0, unscored = 0, sumScore = 0, scored = 0;
-    let cfoReview = 0, escalated = 0, resolved = 0;
+    let cfoReview = 0, complianceReview = 0, financeWorklist = 0, escalated = 0, resolved = 0;
     for (const t of allItems) {
       if (t.risk_score == null) {
         unscored++;
@@ -630,12 +705,14 @@ export default function TransactionMonitorPage() {
         scored++;
       }
       if (t.workflow_status === "CFO_REVIEW") cfoReview++;
+      if (t.workflow_status === "COMPLIANCE_REVIEW") complianceReview++;
+      if (t.workflow_status === "IN_WORKLIST") financeWorklist++;
       if (t.workflow_status === "ESCALATED") escalated++;
       if (t.workflow_status === "RESOLVED") resolved++;
     }
     return {
       critical, high, medium, low, unscored,
-      cfoReview, escalated, resolved,
+      cfoReview, complianceReview, financeWorklist, escalated, resolved,
       total: allItems.length,
       avgScore: scored > 0 ? sumScore / scored : 0,
       flagged: critical + high,
@@ -831,10 +908,13 @@ export default function TransactionMonitorPage() {
             />
             <KpiCard
               accent="blue"
-              label="WORKFLOW"
-              value={stats.avgScore.toFixed(4)}
-              trend={{ dir: stats.cfoReview > 0 ? "up" : "neutral", text: `${stats.cfoReview} chờ CFO` }}
-              meta={`${stats.resolved} resolved · ${stats.escalated} escalated`}
+              label="HÀNG CHỜ DUYỆT"
+              value={String(stats.cfoReview)}
+              trend={{
+                dir: stats.cfoReview > 0 ? "up" : "neutral",
+                text: `${stats.cfoReview} CFO · ${stats.complianceReview} compliance`,
+              }}
+              meta={`${stats.financeWorklist} finance · ${stats.resolved} resolved · ${stats.escalated} escalated`}
             />
           </div>
 

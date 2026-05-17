@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import json
+import logging
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -10,11 +11,12 @@ from uuid import UUID, uuid4
 
 import duckdb
 import polars as pl
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, UploadFile, status
 from pydantic import BaseModel, Field
 
 from app.core.config import get_settings
 from app.core.dependencies import get_db, get_event_publisher
+from app.core.events import TransactionImportEvent
 from app.core.event_publisher import EventPublisher
 from app.core.rbac import Role, get_current_user, require_role
 from app.services import audit_service
@@ -35,6 +37,9 @@ router = APIRouter(
     tags=["transactions"],
     dependencies=[Depends(require_role(Role.FINANCE, Role.CFO, Role.COMPLIANCE, Role.ADMIN))],
 )
+
+logger = logging.getLogger(__name__)
+IMPORT_SCORE_CHUNK_SIZE = 100
 
 TERMINAL_TRANSACTION_STATUSES = {"COMPLETED", "CANCELLED", "REVERSED", "VOIDED"}
 CONTROLLED_TRANSACTION_FIELDS = {
@@ -114,6 +119,20 @@ class TransactionImportResult(BaseModel):
     critical_cfo_review: int
     errors: list[str] = Field(default_factory=list)
     sample_refs: list[str] = Field(default_factory=list)
+
+
+class TransactionImportJobResponse(BaseModel):
+    job_id: str
+    status: str
+    phase: str
+    file_name: str
+    import_batch_id: str
+    parquet_rows: int
+    imported: int = 0
+    skipped: int = 0
+    progress: float = 0.0
+    message: str | None = None
+    result: TransactionImportResult | None = None
 
 
 class TransactionTimelineEvent(BaseModel):
@@ -479,6 +498,158 @@ def _unique_txn_ref(conn: duckdb.DuckDBPyConnection, txn_ref: str, row_number: i
     raise ValueError(f"Cannot generate unique txn_ref for duplicate {txn_ref}")
 
 
+def _import_result_from_job_row(row: dict[str, Any]) -> TransactionImportResult:
+    return TransactionImportResult(
+        file_name=row["file_name"],
+        import_batch_id=row["import_batch_id"],
+        parquet_path=row["parquet_path"],
+        parquet_rows=int(row["parquet_rows"] or 0),
+        imported=int(row["imported"] or 0),
+        skipped=int(row["skipped"] or 0),
+        low_auto_approved=int(row["low_auto_approved"] or 0),
+        medium_finance_review=int(row["medium_finance_review"] or 0),
+        high_cfo_review=int(row["high_cfo_review"] or 0),
+        critical_cfo_review=int(row["critical_cfo_review"] or 0),
+        errors=json.loads(row["errors"] or "[]"),
+        sample_refs=json.loads(row["sample_refs"] or "[]"),
+    )
+
+
+def _job_response_from_row(row: dict[str, Any]) -> TransactionImportJobResponse:
+    total = int(row["parquet_rows"] or 0)
+    done = int(row["imported"] or 0) + int(row["skipped"] or 0)
+    progress = 1.0 if row["status"] == "COMPLETED" else (done / total if total else 0.0)
+    return TransactionImportJobResponse(
+        job_id=str(row["id"]),
+        status=row["status"],
+        phase=row["phase"],
+        file_name=row["file_name"],
+        import_batch_id=row["import_batch_id"],
+        parquet_rows=total,
+        imported=int(row["imported"] or 0),
+        skipped=int(row["skipped"] or 0),
+        progress=round(min(max(progress, 0.0), 1.0), 4),
+        message=row.get("message"),
+        result=_import_result_from_job_row(row) if row["status"] == "COMPLETED" else None,
+    )
+
+
+def _get_import_job(conn: duckdb.DuckDBPyConnection, job_id: str) -> dict[str, Any]:
+    rows = _rows_to_dicts(
+        conn.execute(
+            """
+            SELECT
+              id, file_name, import_batch_id, parquet_path, parquet_rows, status, phase,
+              imported, skipped, low_auto_approved, medium_finance_review,
+              high_cfo_review, critical_cfo_review, errors, sample_refs, message,
+              created_by, created_at, started_at, completed_at, updated_at
+            FROM transaction_import_jobs
+            WHERE id = ?
+            """,
+            [job_id],
+        )
+    )
+    if not rows:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Import job not found")
+    return rows[0]
+
+
+def _update_import_job(conn: duckdb.DuckDBPyConnection, job_id: str, **updates: Any) -> None:
+    if not updates:
+        return
+    row = _get_import_job(conn, job_id)
+    row.update(updates)
+    row["updated_at"] = _utcnow()
+    values = [
+        row["id"],
+        row["file_name"],
+        row["import_batch_id"],
+        row["parquet_path"],
+        row["parquet_rows"],
+        row["status"],
+        row["phase"],
+        row["imported"],
+        row["skipped"],
+        row["low_auto_approved"],
+        row["medium_finance_review"],
+        row["high_cfo_review"],
+        row["critical_cfo_review"],
+        row["errors"],
+        row["sample_refs"],
+        row.get("message"),
+        row["created_by"],
+        row["created_at"],
+        row.get("started_at"),
+        row.get("completed_at"),
+        row["updated_at"],
+    ]
+    conn.execute("DELETE FROM transaction_import_jobs WHERE id = ?", [job_id])
+    conn.execute(
+        """
+        INSERT INTO transaction_import_jobs (
+          id, file_name, import_batch_id, parquet_path, parquet_rows, status, phase,
+          imported, skipped, low_auto_approved, medium_finance_review,
+          high_cfo_review, critical_cfo_review, errors, sample_refs, message,
+          created_by, created_at, started_at, completed_at, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        [_normalize_datetime_value(value) for value in values],
+    )
+
+
+def _create_import_job(
+    conn: duckdb.DuckDBPyConnection,
+    *,
+    file_name: str,
+    import_batch_id: str,
+    parquet_path: str,
+    parquet_rows: int,
+    created_by: str,
+) -> str:
+    now = _utcnow()
+    job_id = conn.execute("SELECT uuid()").fetchone()[0]
+    conn.execute(
+        """
+        INSERT INTO transaction_import_jobs (
+          id, file_name, import_batch_id, parquet_path, parquet_rows,
+          status, phase, created_by, created_at, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, 'QUEUED', 'queued', ?, ?, ?)
+        """,
+        [job_id, file_name, import_batch_id, parquet_path, parquet_rows, created_by, now, now],
+    )
+    return str(job_id)
+
+
+async def _publish_import_event(
+    publisher: EventPublisher,
+    *,
+    job_id: str | None,
+    file_name: str,
+    import_batch_id: str,
+    result: TransactionImportResult,
+    status_value: str,
+    phase: str,
+) -> None:
+    if not job_id:
+        return
+    await publisher.publish(
+        TransactionImportEvent(
+            job_id=job_id,
+            import_batch_id=import_batch_id,
+            file_name=file_name,
+            status=status_value,
+            phase=phase,
+            parquet_rows=result.parquet_rows,
+            imported=result.imported,
+            skipped=result.skipped,
+            high_cfo_review=result.high_cfo_review,
+            critical_compliance_review=result.critical_cfo_review,
+        )
+    )
+
+
 def _transaction_filters(
     *,
     search: str | None = None,
@@ -546,7 +717,7 @@ def _transaction_filters(
 
 
 @router.get("/summary")
-async def transaction_summary(
+def transaction_summary(
     conn: Annotated[duckdb.DuckDBPyConnection, Depends(get_db)],
     search: str | None = Query(None),
     currency: str | None = Query(None),
@@ -575,6 +746,8 @@ async def transaction_summary(
           COALESCE(SUM(CASE WHEN risk_score < ? AND risk_score IS NOT NULL THEN 1 ELSE 0 END), 0) AS low,
           COALESCE(SUM(CASE WHEN risk_score IS NULL THEN 1 ELSE 0 END), 0) AS unscored,
           COALESCE(SUM(CASE WHEN workflow_status = 'CFO_REVIEW' THEN 1 ELSE 0 END), 0) AS cfo_review,
+          COALESCE(SUM(CASE WHEN workflow_status = 'COMPLIANCE_REVIEW' THEN 1 ELSE 0 END), 0) AS compliance_review,
+          COALESCE(SUM(CASE WHEN workflow_status = 'IN_WORKLIST' THEN 1 ELSE 0 END), 0) AS in_worklist,
           COALESCE(SUM(CASE WHEN workflow_status = 'ESCALATED' THEN 1 ELSE 0 END), 0) AS escalated,
           COALESCE(SUM(CASE WHEN workflow_status = 'RESOLVED' THEN 1 ELSE 0 END), 0) AS resolved,
           COALESCE(AVG(risk_score), 0) AS avg_score
@@ -615,16 +788,18 @@ async def transaction_summary(
         },
         "workflow": {
             "CFO_REVIEW": int(row[6] or 0),
-            "ESCALATED": int(row[7] or 0),
-            "RESOLVED": int(row[8] or 0),
+            "COMPLIANCE_REVIEW": int(row[7] or 0),
+            "IN_WORKLIST": int(row[8] or 0),
+            "ESCALATED": int(row[9] or 0),
+            "RESOLVED": int(row[10] or 0),
         },
-        "avg_score": float(row[9] or 0),
+        "avg_score": float(row[11] or 0),
         "channels": channels,
     }
 
 
 @router.get("")
-async def list_transactions(
+def list_transactions(
     conn: Annotated[duckdb.DuckDBPyConnection, Depends(get_db)],
     limit: int = Query(50, ge=1, le=5000),
     offset: int = Query(0, ge=0),
@@ -657,7 +832,40 @@ async def list_transactions(
     rows = _rows_to_dicts(
         conn.execute(
             f"""
-            WITH latest_risk AS (
+            WITH filtered_txns AS (
+              SELECT
+                t.id,
+                t.txn_ref,
+                t.txn_date,
+                t.value_date,
+                t.amount,
+                t.currency,
+                t.channel,
+                t.direction,
+                t.txn_type,
+                t.counterparty_bank,
+                t.counterparty_account,
+                t.merchant_code,
+                t.transaction_status,
+                t.ledger_status,
+                t.risk_status,
+                t.workflow_status,
+                t.compliance_status,
+                t.classification,
+                t.risk_score,
+                t.risk_reason_codes,
+                t.raw_payload,
+                t.created_at
+              FROM transactions t
+              {where}
+            ),
+            page_txns AS (
+              SELECT *
+              FROM filtered_txns
+              ORDER BY {order_by}
+              LIMIT ? OFFSET ?
+            ),
+            latest_risk AS (
               SELECT
                 rs.transaction_id,
                 rs.model_version,
@@ -666,40 +874,39 @@ async def list_transactions(
                 xe.explanation_text,
                 ROW_NUMBER() OVER (PARTITION BY rs.transaction_id ORDER BY rs.scored_at DESC) AS rn
               FROM risk_scores rs
+              JOIN page_txns pt ON pt.id = rs.transaction_id
               LEFT JOIN xai_explanations xe ON xe.risk_score_id = rs.id
             )
             SELECT
-              t.id,
-              t.txn_ref,
-              t.txn_date,
-              t.value_date,
-              t.amount,
-              t.currency,
-              t.channel,
-              t.direction,
-              t.txn_type,
-              t.counterparty_bank,
-              t.counterparty_account,
-              t.merchant_code,
-              t.transaction_status,
-              t.ledger_status,
-              t.risk_status,
-              t.workflow_status,
-              t.compliance_status,
-              t.classification,
-              t.risk_score,
-              t.risk_reason_codes,
-              t.raw_payload,
-              t.created_at,
+              pt.id,
+              pt.txn_ref,
+              pt.txn_date,
+              pt.value_date,
+              pt.amount,
+              pt.currency,
+              pt.channel,
+              pt.direction,
+              pt.txn_type,
+              pt.counterparty_bank,
+              pt.counterparty_account,
+              pt.merchant_code,
+              pt.transaction_status,
+              pt.ledger_status,
+              pt.risk_status,
+              pt.workflow_status,
+              pt.compliance_status,
+              pt.classification,
+              pt.risk_score,
+              pt.risk_reason_codes,
+              pt.raw_payload,
+              pt.created_at,
               lr.model_version AS risk_model_version,
               lr.is_fallback AS risk_is_fallback,
               lr.feature_weights AS xai_feature_weights,
               lr.explanation_text AS xai_explanation_text
-            FROM transactions t
-            LEFT JOIN latest_risk lr ON lr.transaction_id = t.id AND lr.rn = 1
-            {where}
+            FROM page_txns pt
+            LEFT JOIN latest_risk lr ON lr.transaction_id = pt.id AND lr.rn = 1
             ORDER BY {order_by}
-            LIMIT ? OFFSET ?
             """,
             [*params, limit, offset],
         )
@@ -850,27 +1057,20 @@ async def create_transaction(
     return txn
 
 
-@router.post(
-    "/import-csv",
-    response_model=TransactionImportResult,
-    status_code=status.HTTP_201_CREATED,
-)
-async def import_transactions_csv(
-    file: Annotated[UploadFile, File(...)],
-    conn: Annotated[duckdb.DuckDBPyConnection, Depends(get_db)],
-    publisher: Annotated[EventPublisher, Depends(get_event_publisher)],
-    current_user: Annotated[dict, Depends(get_current_user)],
+async def _process_transaction_import_frame(
+    *,
+    conn: duckdb.DuckDBPyConnection,
+    file_name: str,
+    import_batch_id: str,
+    parquet_path: Path,
+    frame: pl.DataFrame,
+    publisher: EventPublisher,
+    settings: Any,
+    performed_by: str,
+    job_id: str | None = None,
 ) -> TransactionImportResult:
-    if not file.filename.lower().endswith(".csv"):
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Only CSV files are supported")
-
-    raw = await file.read()
-    import_batch_id = uuid4().hex[:12].upper()
-    frame, parquet_path = _stage_csv_import_as_parquet(raw, file.filename, import_batch_id)
-
-    settings = get_settings()
     result = TransactionImportResult(
-        file_name=file.filename,
+        file_name=file_name,
         import_batch_id=import_batch_id,
         parquet_path=str(parquet_path),
         parquet_rows=frame.height,
@@ -883,12 +1083,15 @@ async def import_transactions_csv(
     )
     pending_scores: list[tuple[UUID, str, str]] = []
 
+    if job_id:
+        _update_import_job(conn, job_id, status="RUNNING", phase="importing", started_at=_utcnow(), message="Importing CSV rows")
+
     for row_number, row in enumerate(frame.iter_rows(named=True), start=2):
         try:
             normalized = _normalize_import_row(row)
             normalized["source"] = normalized.get("source") or "transaction_import_csv"
             normalized["import_batch_id"] = import_batch_id
-            normalized["import_file"] = file.filename
+            normalized["import_file"] = file_name
             normalized["parquet_path"] = str(parquet_path)
             original_txn_ref = normalized["txn_ref"]
             txn_ref = _unique_txn_ref(conn, original_txn_ref, row_number)
@@ -947,52 +1150,198 @@ async def import_transactions_csv(
             result.errors.append(f"Row {row_number}: {exc}")
 
     if pending_scores:
-        scored_results = await score_transactions_batch(
-            conn,
-            [transaction_id for transaction_id, _, _ in pending_scores],
-            publisher,
-            settings,
-        )
-        for (transaction_id, txn_ref, original_txn_ref), scored in zip(pending_scores, scored_results, strict=True):
-            level = _risk_level_from_score(scored.score, conn)
-            _, _, new_workflow, _ = _workflow_for_risk_level(level)
-            audit_service.log(
+        if job_id:
+            _update_import_job(conn, job_id, phase="scoring", message="Scoring transactions with AI engine")
+
+        for offset in range(0, len(pending_scores), IMPORT_SCORE_CHUNK_SIZE):
+            chunk = pending_scores[offset : offset + IMPORT_SCORE_CHUNK_SIZE]
+            scored_results = await score_transactions_batch(
                 conn,
-                entity_type="transaction",
-                entity_id=str(transaction_id),
-                action="CREATE",
-                performed_by=current_user["sub"],
-                field_name="import_csv",
-                new_value=f"{txn_ref}:{level}:{new_workflow}",
-                old_value=original_txn_ref if original_txn_ref != txn_ref else None,
-                reason=f"Imported from {file.filename}",
+                [transaction_id for transaction_id, _, _ in chunk],
+                publisher,
+                settings,
             )
-            _record_transaction_event(
-                conn,
-                transaction_id=str(transaction_id),
-                event_type="CREATE",
-                performed_by=current_user["sub"],
-                new_status=_get_transaction(conn, str(transaction_id))["transaction_status"],
-                reason=f"Imported from {file.filename}",
-                metadata={
-                    "txn_ref": txn_ref,
-                    "import_batch_id": import_batch_id,
-                    "parquet_path": str(parquet_path),
-                },
-            )
-            result.imported += 1
-            if len(result.sample_refs) < 10:
-                result.sample_refs.append(txn_ref)
-            if level == "LOW":
-                result.low_auto_approved += 1
-            elif level == "MEDIUM":
-                result.medium_finance_review += 1
-            elif level == "HIGH":
-                result.high_cfo_review += 1
-            else:
-                result.critical_cfo_review += 1
+            for (transaction_id, txn_ref, original_txn_ref), scored in zip(chunk, scored_results, strict=True):
+                level = _risk_level_from_score(scored.score, conn)
+                _, _, new_workflow, _ = _workflow_for_risk_level(level)
+                audit_service.log(
+                    conn,
+                    entity_type="transaction",
+                    entity_id=str(transaction_id),
+                    action="CREATE",
+                    performed_by=performed_by,
+                    field_name="import_csv",
+                    new_value=f"{txn_ref}:{level}:{new_workflow}",
+                    old_value=original_txn_ref if original_txn_ref != txn_ref else None,
+                    reason=f"Imported from {file_name}",
+                )
+                _record_transaction_event(
+                    conn,
+                    transaction_id=str(transaction_id),
+                    event_type="CREATE",
+                    performed_by=performed_by,
+                    new_status=_get_transaction(conn, str(transaction_id))["transaction_status"],
+                    reason=f"Imported from {file_name}",
+                    metadata={
+                        "txn_ref": txn_ref,
+                        "import_batch_id": import_batch_id,
+                        "parquet_path": str(parquet_path),
+                    },
+                )
+                result.imported += 1
+                if len(result.sample_refs) < 10:
+                    result.sample_refs.append(txn_ref)
+                if level == "LOW":
+                    result.low_auto_approved += 1
+                elif level == "MEDIUM":
+                    result.medium_finance_review += 1
+                elif level == "HIGH":
+                    result.high_cfo_review += 1
+                else:
+                    result.critical_cfo_review += 1
+
+            if job_id:
+                _update_import_job(
+                    conn,
+                    job_id,
+                    imported=result.imported,
+                    skipped=result.skipped,
+                    low_auto_approved=result.low_auto_approved,
+                    medium_finance_review=result.medium_finance_review,
+                    high_cfo_review=result.high_cfo_review,
+                    critical_cfo_review=result.critical_cfo_review,
+                    errors=json.dumps(result.errors, ensure_ascii=False),
+                    sample_refs=json.dumps(result.sample_refs, ensure_ascii=False),
+                    message=f"Scored {result.imported}/{len(pending_scores)} transactions",
+                )
+                await _publish_import_event(
+                    publisher,
+                    job_id=job_id,
+                    file_name=file_name,
+                    import_batch_id=import_batch_id,
+                    result=result,
+                    status_value="RUNNING",
+                    phase="scoring",
+                )
 
     return result
+
+
+async def _run_transaction_import_job(
+    *,
+    database_path: str,
+    redis_url: str,
+    bentoml_url: str,
+    job_id: str,
+    file_name: str,
+    import_batch_id: str,
+    parquet_path: str,
+    performed_by: str,
+) -> None:
+    conn = duckdb.connect(database_path)
+    publisher = EventPublisher(redis_url)
+    try:
+        frame = pl.read_parquet(parquet_path)
+        settings = get_settings()
+        settings.bentoml_url = bentoml_url
+        result = await _process_transaction_import_frame(
+            conn=conn,
+            file_name=file_name,
+            import_batch_id=import_batch_id,
+            parquet_path=Path(parquet_path),
+            frame=frame,
+            publisher=publisher,
+            settings=settings,
+            performed_by=performed_by,
+            job_id=job_id,
+        )
+        _update_import_job(
+            conn,
+            job_id,
+            status="COMPLETED",
+            phase="completed",
+            imported=result.imported,
+            skipped=result.skipped,
+            low_auto_approved=result.low_auto_approved,
+            medium_finance_review=result.medium_finance_review,
+            high_cfo_review=result.high_cfo_review,
+            critical_cfo_review=result.critical_cfo_review,
+            errors=json.dumps(result.errors, ensure_ascii=False),
+            sample_refs=json.dumps(result.sample_refs, ensure_ascii=False),
+            message="Import completed",
+            completed_at=_utcnow(),
+        )
+        await _publish_import_event(
+            publisher,
+            job_id=job_id,
+            file_name=file_name,
+            import_batch_id=import_batch_id,
+            result=result,
+            status_value="COMPLETED",
+            phase="completed",
+        )
+    except Exception as exc:
+        logger.exception("Transaction import job %s failed", job_id)
+        _update_import_job(
+            conn,
+            job_id,
+            status="FAILED",
+            phase="failed",
+            message=str(exc),
+            completed_at=_utcnow(),
+        )
+    finally:
+        await publisher.close()
+        conn.close()
+
+
+@router.post(
+    "/import-csv",
+    response_model=TransactionImportJobResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def import_transactions_csv(
+    file: Annotated[UploadFile, File(...)],
+    background_tasks: BackgroundTasks,
+    conn: Annotated[duckdb.DuckDBPyConnection, Depends(get_db)],
+    current_user: Annotated[dict, Depends(get_current_user)],
+) -> TransactionImportJobResponse:
+    if not file.filename.lower().endswith(".csv"):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Only CSV files are supported")
+
+    raw = await file.read()
+    import_batch_id = uuid4().hex[:12].upper()
+    frame, parquet_path = _stage_csv_import_as_parquet(raw, file.filename, import_batch_id)
+    settings = get_settings()
+    performed_by = current_user.get("sub") or current_user.get("email") or "system"
+    job_id = _create_import_job(
+        conn,
+        file_name=file.filename,
+        import_batch_id=import_batch_id,
+        parquet_path=str(parquet_path),
+        parquet_rows=frame.height,
+        created_by=performed_by,
+    )
+    background_tasks.add_task(
+        _run_transaction_import_job,
+        database_path=settings.database_path,
+        redis_url=settings.redis_url,
+        bentoml_url=settings.bentoml_url,
+        job_id=job_id,
+        file_name=file.filename,
+        import_batch_id=import_batch_id,
+        parquet_path=str(parquet_path),
+        performed_by=performed_by,
+    )
+    return _job_response_from_row(_get_import_job(conn, job_id))
+
+
+@router.get("/imports/{job_id}", response_model=TransactionImportJobResponse)
+async def get_transaction_import_job(
+    job_id: str,
+    conn: Annotated[duckdb.DuckDBPyConnection, Depends(get_db)],
+) -> TransactionImportJobResponse:
+    return _job_response_from_row(_get_import_job(conn, job_id))
 
 
 @router.get("/reviewed")
@@ -1363,6 +1712,8 @@ async def review_transaction(
         reviewer = "CHIEF_ACCOUNTANT"
     elif role in ("COMPLIANCE", "ADMIN") and wf == "COMPLIANCE_REVIEW":
         reviewer = "COMPLIANCE"
+    elif role in ("CFO", "ADMIN") and level == "CRITICAL" and wf == "COMPLIANCE_REVIEW":
+        reviewer = "CFO"
     elif role in ("CFO", "ADMIN") and (wf == "CFO_REVIEW" or (level in {"HIGH", "CRITICAL"} and wf in {"CFO_REVIEW", "UNDER_REVIEW"})):
         reviewer = "CFO"
     else:

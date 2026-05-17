@@ -80,6 +80,17 @@ class MarkBillPaidRequest(BaseModel):
     pass  # Fix: paid_by removed — derived from the authenticated JWT token.
 
 
+class ReceiptRequest(BaseModel):
+    payment_ref: str
+    amount: Decimal | None = None
+    clearing_type: Literal["FULL", "PARTIAL", "RESIDUAL"] = "FULL"
+
+
+class BillPaymentRequest(BaseModel):
+    amount: Decimal | None = None
+    clearing_type: Literal["FULL", "PARTIAL", "RESIDUAL"] = "FULL"
+
+
 class TokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"

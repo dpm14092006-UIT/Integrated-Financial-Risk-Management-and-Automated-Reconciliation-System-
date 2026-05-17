@@ -89,6 +89,124 @@ def create_all_tables(conn: duckdb.DuckDBPyConnection) -> None:
             created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
         )
         """,
+        "ALTER TABLE customer_master ADD COLUMN IF NOT EXISTS risk_category VARCHAR(20) DEFAULT 'LOW'",
+        "ALTER TABLE customer_master ADD COLUMN IF NOT EXISTS payment_terms VARCHAR(20) DEFAULT 'NET30'",
+        "ALTER TABLE customer_master ADD COLUMN IF NOT EXISTS credit_blocked BOOLEAN DEFAULT FALSE",
+        "ALTER TABLE vendor_master ADD COLUMN IF NOT EXISTS payment_terms VARCHAR(20) DEFAULT 'NET30'",
+        """
+        CREATE TABLE IF NOT EXISTS fi_document_types (
+            code VARCHAR(10) PRIMARY KEY,
+            name VARCHAR NOT NULL,
+            source_module VARCHAR(20),
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS fi_number_ranges (
+            company_code VARCHAR(20) NOT NULL,
+            fiscal_year INTEGER NOT NULL,
+            document_type VARCHAR(10) NOT NULL,
+            prefix VARCHAR(30) NOT NULL,
+            current_number BIGINT NOT NULL DEFAULT 0,
+            from_number BIGINT NOT NULL DEFAULT 1,
+            to_number BIGINT NOT NULL DEFAULT 999999999,
+            PRIMARY KEY (company_code, fiscal_year, document_type)
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS posting_keys (
+            code VARCHAR(10) PRIMARY KEY,
+            debit_credit VARCHAR(6) NOT NULL CHECK (debit_credit IN ('DEBIT', 'CREDIT')),
+            account_category VARCHAR(20) NOT NULL,
+            allowed_account_type VARCHAR(20) NOT NULL,
+            name VARCHAR NOT NULL,
+            is_active BOOLEAN NOT NULL DEFAULT TRUE
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS reversal_reasons (
+            code VARCHAR(10) PRIMARY KEY,
+            name VARCHAR NOT NULL,
+            requires_reversal_date BOOLEAN NOT NULL DEFAULT TRUE,
+            requires_document_date BOOLEAN NOT NULL DEFAULT TRUE,
+            is_active BOOLEAN NOT NULL DEFAULT TRUE
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS ledgers (
+            code VARCHAR(10) PRIMARY KEY,
+            name VARCHAR NOT NULL,
+            accounting_standard VARCHAR NOT NULL,
+            is_leading BOOLEAN NOT NULL DEFAULT FALSE,
+            is_active BOOLEAN NOT NULL DEFAULT TRUE
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS ledger_posting_rules (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            document_type VARCHAR(10) NOT NULL,
+            account_code VARCHAR(20),
+            source_module VARCHAR(30),
+            target_ledger_code VARCHAR(10) NOT NULL DEFAULT 'IFRS',
+            copy_to_parallel BOOLEAN NOT NULL DEFAULT FALSE,
+            adjustment_only BOOLEAN NOT NULL DEFAULT FALSE,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS payment_terms (
+            code VARCHAR(20) PRIMARY KEY,
+            name VARCHAR NOT NULL,
+            baseline_rule VARCHAR NOT NULL DEFAULT 'DOCUMENT_DATE',
+            due_days INTEGER NOT NULL DEFAULT 0,
+            discount_days INTEGER NOT NULL DEFAULT 0,
+            discount_rate DECIMAL(18, 6) NOT NULL DEFAULT 0,
+            is_active BOOLEAN NOT NULL DEFAULT TRUE
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS subledger_open_items (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            party_type VARCHAR(20) NOT NULL CHECK (party_type IN ('CUSTOMER', 'MERCHANT', 'VENDOR')),
+            party_id VARCHAR(40) NOT NULL,
+            source_document_type VARCHAR(30) NOT NULL,
+            source_document_id UUID NOT NULL,
+            document_number VARCHAR,
+            original_amount DECIMAL(38, 6) NOT NULL,
+            open_amount DECIMAL(38, 6) NOT NULL,
+            currency VARCHAR NOT NULL DEFAULT 'VND',
+            baseline_date DATE NOT NULL,
+            due_date DATE NOT NULL,
+            payment_term VARCHAR(20) DEFAULT 'NET30',
+            normal_balance VARCHAR(6) NOT NULL CHECK (normal_balance IN ('DEBIT', 'CREDIT')),
+            status VARCHAR(20) NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN', 'PARTIAL', 'RESIDUAL', 'CLEARED')),
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            cleared_at TIMESTAMPTZ
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS clearing_documents (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            clearing_number VARCHAR UNIQUE NOT NULL,
+            clearing_date DATE NOT NULL,
+            clearing_type VARCHAR(20) NOT NULL CHECK (clearing_type IN ('FULL', 'PARTIAL', 'RESIDUAL')),
+            currency VARCHAR NOT NULL DEFAULT 'VND',
+            total_amount DECIMAL(38, 6) NOT NULL,
+            created_by VARCHAR NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS clearing_lines (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            clearing_document_id UUID NOT NULL,
+            open_item_id UUID NOT NULL,
+            payment_document_number VARCHAR,
+            amount DECIMAL(38, 6) NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
         # ── ACCOUNTS ─────────────────────────────────────────────────────────
         """
         CREATE TABLE IF NOT EXISTS accounts (
@@ -162,8 +280,18 @@ def create_all_tables(conn: duckdb.DuckDBPyConnection) -> None:
         "ALTER TABLE journal_entries ADD COLUMN IF NOT EXISTS company_code VARCHAR(20) DEFAULT 'PSP_VN'",
         "ALTER TABLE journal_entries ADD COLUMN IF NOT EXISTS business_area VARCHAR(20) DEFAULT 'PAYMENTS'",
         "ALTER TABLE journal_entries ADD COLUMN IF NOT EXISTS document_date DATE",
+        "ALTER TABLE journal_entries ADD COLUMN IF NOT EXISTS document_number VARCHAR",
+        "ALTER TABLE journal_entries ADD COLUMN IF NOT EXISTS document_type VARCHAR(10) DEFAULT 'SA'",
+        "ALTER TABLE journal_entries ADD COLUMN IF NOT EXISTS fiscal_year INTEGER",
+        "ALTER TABLE journal_entries ADD COLUMN IF NOT EXISTS ledger_code VARCHAR(10) DEFAULT 'VAS'",
+        "ALTER TABLE journal_entries ADD COLUMN IF NOT EXISTS reversal_reason_code VARCHAR(10)",
+        "ALTER TABLE journal_entries ADD COLUMN IF NOT EXISTS reversal_date DATE",
+        "ALTER TABLE journal_entries ADD COLUMN IF NOT EXISTS original_document_number VARCHAR",
         "UPDATE journal_entries SET document_date = entry_date WHERE document_date IS NULL",
         "UPDATE journal_entries SET posting_date = entry_date WHERE posting_date IS NULL",
+        "UPDATE journal_entries SET fiscal_year = year(entry_date) WHERE fiscal_year IS NULL",
+        "UPDATE journal_entries SET document_type = 'SA' WHERE document_type IS NULL",
+        "UPDATE journal_entries SET ledger_code = 'VAS' WHERE ledger_code IS NULL",
         "DROP INDEX IF EXISTS idx_journal_entries_status",
         "DROP INDEX IF EXISTS idx_journal_entries_entry_date",
         "DROP INDEX IF EXISTS idx_journal_entries_company_code",
@@ -194,6 +322,11 @@ def create_all_tables(conn: duckdb.DuckDBPyConnection) -> None:
         "ALTER TABLE journal_lines ADD COLUMN IF NOT EXISTS tax_code VARCHAR(20)",
         "ALTER TABLE journal_lines ADD COLUMN IF NOT EXISTS source_document_type VARCHAR",
         "ALTER TABLE journal_lines ADD COLUMN IF NOT EXISTS source_document_id UUID",
+        "ALTER TABLE journal_lines ADD COLUMN IF NOT EXISTS posting_key VARCHAR(10)",
+        "ALTER TABLE journal_lines ADD COLUMN IF NOT EXISTS line_item_no INTEGER",
+        "ALTER TABLE journal_lines ADD COLUMN IF NOT EXISTS account_type VARCHAR(20)",
+        "ALTER TABLE journal_lines ADD COLUMN IF NOT EXISTS open_item_managed BOOLEAN DEFAULT FALSE",
+        "ALTER TABLE journal_lines ADD COLUMN IF NOT EXISTS ledger_code VARCHAR(10) DEFAULT 'VAS'",
 
         # ── JOURNAL ENTRY BALANCE VIEW ────────────────────────────────────────
         """
@@ -241,6 +374,90 @@ def create_all_tables(conn: duckdb.DuckDBPyConnection) -> None:
         )
         """,
         "COMMENT ON TABLE audit_trail IS 'Immutable field-level audit log. Never update or delete rows. Entity types: journal_entry, journal_line, reconciliation_result, bill, invoice, str_report, fiscal_period, blacklist_entry.'",
+        """
+        CREATE TABLE IF NOT EXISTS credit_decisions (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            party_type VARCHAR(20) NOT NULL CHECK (party_type IN ('CUSTOMER', 'MERCHANT')),
+            party_id VARCHAR(40) NOT NULL,
+            decision VARCHAR(20) NOT NULL CHECK (decision IN ('BLOCK', 'RELEASE')),
+            reviewer VARCHAR NOT NULL,
+            reason VARCHAR NOT NULL,
+            exposure_amount DECIMAL(38, 6) NOT NULL DEFAULT 0,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS legal_report_runs (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            report_type VARCHAR(40) NOT NULL,
+            period_from DATE NOT NULL,
+            period_to DATE NOT NULL,
+            ledger_code VARCHAR(10) NOT NULL DEFAULT 'VAS',
+            generated_by VARCHAR NOT NULL,
+            generated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            checksum VARCHAR NOT NULL,
+            signoff_status VARCHAR(20) NOT NULL DEFAULT 'GENERATED' CHECK (signoff_status IN ('GENERATED', 'SIGNED_OFF', 'REJECTED'))
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS co_documents (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            co_document_number VARCHAR UNIQUE NOT NULL,
+            source_fi_document_number VARCHAR,
+            document_date DATE NOT NULL,
+            posting_date DATE NOT NULL,
+            created_by VARCHAR NOT NULL,
+            status VARCHAR(20) NOT NULL DEFAULT 'POSTED',
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS co_document_lines (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            co_document_id UUID NOT NULL,
+            fi_journal_line_id UUID,
+            sender_cost_center VARCHAR(40),
+            receiver_cost_center VARCHAR(40),
+            cost_element VARCHAR(20),
+            internal_order_code VARCHAR(40),
+            activity_type VARCHAR(40),
+            quantity DECIMAL(38, 6) NOT NULL DEFAULT 0,
+            amount DECIMAL(38, 6) NOT NULL DEFAULT 0,
+            currency VARCHAR NOT NULL DEFAULT 'VND'
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS activity_types (
+            code VARCHAR(40) PRIMARY KEY,
+            name VARCHAR NOT NULL,
+            unit VARCHAR(20) NOT NULL DEFAULT 'H',
+            is_active BOOLEAN NOT NULL DEFAULT TRUE
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS activity_prices (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            activity_type VARCHAR(40) NOT NULL,
+            cost_center_code VARCHAR(40) NOT NULL,
+            fiscal_year INTEGER NOT NULL,
+            price DECIMAL(38, 6) NOT NULL,
+            currency VARCHAR NOT NULL DEFAULT 'VND'
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS activity_allocations (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            activity_type VARCHAR(40) NOT NULL,
+            sender_cost_center VARCHAR(40) NOT NULL,
+            receiver_cost_center VARCHAR(40) NOT NULL,
+            quantity DECIMAL(38, 6) NOT NULL,
+            price DECIMAL(38, 6) NOT NULL,
+            amount DECIMAL(38, 6) NOT NULL,
+            co_document_id UUID,
+            created_by VARCHAR NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
 
         # ── BLACKLIST / SANCTION ENTRIES ──────────────────────────────────────
         """
@@ -298,6 +515,8 @@ def create_all_tables(conn: duckdb.DuckDBPyConnection) -> None:
         )
         """,
         "COMMENT ON TABLE transactions IS 'Append-only payment transactions with separate status fields for each lifecycle domain. txn_type CHARGEBACK/REFUND/REVERSAL references original_txn_ref.'",
+        "ALTER TABLE transactions ADD COLUMN IF NOT EXISTS status VARCHAR DEFAULT 'RECEIVED'",
+        "UPDATE transactions SET status = transaction_status WHERE status IS NULL",
         """
         CREATE TABLE IF NOT EXISTS transaction_events (
             id UUID PRIMARY KEY DEFAULT uuid(),
@@ -313,6 +532,34 @@ def create_all_tables(conn: duckdb.DuckDBPyConnection) -> None:
         )
         """,
         "CREATE INDEX IF NOT EXISTS idx_transaction_events_txn_created ON transaction_events (transaction_id, created_at)",
+
+        """
+        CREATE TABLE IF NOT EXISTS transaction_import_jobs (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            file_name VARCHAR NOT NULL,
+            import_batch_id VARCHAR NOT NULL,
+            parquet_path VARCHAR NOT NULL,
+            parquet_rows INTEGER NOT NULL DEFAULT 0,
+            status VARCHAR NOT NULL DEFAULT 'QUEUED'
+                CHECK (status IN ('QUEUED', 'RUNNING', 'COMPLETED', 'FAILED')),
+            phase VARCHAR NOT NULL DEFAULT 'queued',
+            imported INTEGER NOT NULL DEFAULT 0,
+            skipped INTEGER NOT NULL DEFAULT 0,
+            low_auto_approved INTEGER NOT NULL DEFAULT 0,
+            medium_finance_review INTEGER NOT NULL DEFAULT 0,
+            high_cfo_review INTEGER NOT NULL DEFAULT 0,
+            critical_cfo_review INTEGER NOT NULL DEFAULT 0,
+            errors VARCHAR NOT NULL DEFAULT '[]',
+            sample_refs VARCHAR NOT NULL DEFAULT '[]',
+            message VARCHAR,
+            created_by VARCHAR NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            started_at TIMESTAMPTZ,
+            completed_at TIMESTAMPTZ,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_transaction_import_jobs_status ON transaction_import_jobs (status, created_at)",
 
         # ── BANK STATEMENTS ───────────────────────────────────────────────────
         """
@@ -1015,12 +1262,12 @@ def create_all_tables(conn: duckdb.DuckDBPyConnection) -> None:
         "CREATE INDEX IF NOT EXISTS idx_fixed_assets_status ON fixed_assets (status)",
         "CREATE INDEX IF NOT EXISTS idx_tax_documents_status ON tax_documents (status)",
         "CREATE INDEX IF NOT EXISTS idx_cost_allocation_runs_period ON cost_allocation_runs (period_name)",
-        "CREATE INDEX IF NOT EXISTS idx_transactions_created_status ON transactions (created_at, transaction_status)",
-        "CREATE INDEX IF NOT EXISTS idx_transactions_risk_score ON transactions (risk_score)",
-        "CREATE INDEX IF NOT EXISTS idx_transactions_merchant_date ON transactions (merchant_code, created_at)",
-        "CREATE INDEX IF NOT EXISTS idx_transactions_workflow ON transactions (workflow_status)",
-        "CREATE INDEX IF NOT EXISTS idx_transactions_channel ON transactions (channel)",
-        "CREATE INDEX IF NOT EXISTS idx_transactions_currency ON transactions (currency)",
+        "DROP INDEX IF EXISTS idx_transactions_created_status",
+        "DROP INDEX IF EXISTS idx_transactions_risk_score",
+        "DROP INDEX IF EXISTS idx_transactions_merchant_date",
+        "DROP INDEX IF EXISTS idx_transactions_workflow",
+        "DROP INDEX IF EXISTS idx_transactions_channel",
+        "DROP INDEX IF EXISTS idx_transactions_currency",
     ]
 
     for stmt in statements:
@@ -1036,9 +1283,137 @@ def create_all_tables(conn: duckdb.DuckDBPyConnection) -> None:
     _ensure_transaction_lifecycle_tables(conn)
     _ensure_invoice_lifecycle_constraint(conn)
     _ensure_bill_lifecycle_constraint(conn)
+    _ensure_sap_fi_co_defaults(conn)
     conn.execute("CREATE INDEX IF NOT EXISTS idx_audit_trail_entity ON audit_trail (entity_type, entity_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_audit_trail_performed_at ON audit_trail (performed_at)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_transaction_events_txn_created ON transaction_events (transaction_id, created_at)")
+
+
+def _ensure_sap_fi_co_defaults(conn: duckdb.DuckDBPyConnection) -> None:
+    for stmt in (
+        "ALTER TABLE merchant_counterparties ADD COLUMN IF NOT EXISTS credit_control_area VARCHAR(20)",
+        "ALTER TABLE merchant_counterparties ADD COLUMN IF NOT EXISTS credit_limit DECIMAL(38, 6) DEFAULT 0",
+        "ALTER TABLE merchant_counterparties ADD COLUMN IF NOT EXISTS risk_category VARCHAR(20) DEFAULT 'LOW'",
+        "ALTER TABLE merchant_counterparties ADD COLUMN IF NOT EXISTS payment_terms VARCHAR(20) DEFAULT 'NET30'",
+        "ALTER TABLE merchant_counterparties ADD COLUMN IF NOT EXISTS credit_blocked BOOLEAN DEFAULT FALSE",
+        "UPDATE customer_master SET payment_terms = 'NET30' WHERE payment_terms IS NULL",
+        "UPDATE customer_master SET risk_category = 'LOW' WHERE risk_category IS NULL",
+        "UPDATE vendor_master SET payment_terms = 'NET30' WHERE payment_terms IS NULL",
+        "UPDATE journal_lines SET ledger_code = 'VAS' WHERE ledger_code IS NULL",
+    ):
+        conn.execute(stmt)
+
+    document_types = [
+        ("SA", "General journal", "GL"),
+        ("KR", "Vendor invoice", "AP"),
+        ("DR", "Customer invoice", "AR"),
+        ("KZ", "Vendor payment", "AP"),
+        ("DZ", "Customer receipt", "AR"),
+        ("AB", "Accounting document", "GL"),
+        ("RE", "Invoice receipt", "MM"),
+        ("RV", "Billing document", "SD"),
+    ]
+    for code, name, module in document_types:
+        conn.execute(
+            """
+            INSERT INTO fi_document_types (code, name, source_module)
+            SELECT ?, ?, ?
+            WHERE NOT EXISTS (SELECT 1 FROM fi_document_types WHERE code = ?)
+            """,
+            [code, name, module, code],
+        )
+
+    posting_keys = [
+        ("40", "DEBIT", "GL", "GL", "G/L debit"),
+        ("50", "CREDIT", "GL", "GL", "G/L credit"),
+        ("01", "DEBIT", "CUSTOMER", "ASSET", "Customer debit"),
+        ("11", "CREDIT", "CUSTOMER", "ASSET", "Customer credit"),
+        ("21", "DEBIT", "VENDOR", "LIABILITY", "Vendor debit"),
+        ("31", "CREDIT", "VENDOR", "LIABILITY", "Vendor credit"),
+    ]
+    for row in posting_keys:
+        conn.execute(
+            """
+            INSERT INTO posting_keys (code, debit_credit, account_category, allowed_account_type, name)
+            SELECT ?, ?, ?, ?, ?
+            WHERE NOT EXISTS (SELECT 1 FROM posting_keys WHERE code = ?)
+            """,
+            [*row, row[0]],
+        )
+
+    for code, name in (("01", "Current period reversal"), ("02", "Prior period reversal")):
+        conn.execute(
+            """
+            INSERT INTO reversal_reasons (code, name)
+            SELECT ?, ?
+            WHERE NOT EXISTS (SELECT 1 FROM reversal_reasons WHERE code = ?)
+            """,
+            [code, name, code],
+        )
+
+    for code, name, standard, leading in (
+        ("VAS", "Vietnam Accounting Standards", "VAS", True),
+        ("IFRS", "International Financial Reporting Standards", "IFRS", False),
+    ):
+        conn.execute(
+            """
+            INSERT INTO ledgers (code, name, accounting_standard, is_leading)
+            SELECT ?, ?, ?, ?
+            WHERE NOT EXISTS (SELECT 1 FROM ledgers WHERE code = ?)
+            """,
+            [code, name, standard, leading, code],
+        )
+
+    for code, name, due_days in (("DUE_IMMEDIATE", "Due immediately", 0), ("NET30", "Net 30", 30)):
+        conn.execute(
+            """
+            INSERT INTO payment_terms (code, name, due_days)
+            SELECT ?, ?, ?
+            WHERE NOT EXISTS (SELECT 1 FROM payment_terms WHERE code = ?)
+            """,
+            [code, name, due_days, code],
+        )
+
+    rows = conn.execute(
+        """
+        SELECT id, company_code, fiscal_year, document_type
+        FROM journal_entries
+        WHERE document_number IS NULL
+        ORDER BY entry_date, created_at, id
+        """
+    ).fetchall()
+    for row in rows:
+        je_id, company_code, fiscal_year, document_type = row
+        year = int(fiscal_year or 2026)
+        dtype = document_type or "SA"
+        current = conn.execute(
+            """
+            SELECT current_number
+            FROM fi_number_ranges
+            WHERE company_code = ? AND fiscal_year = ? AND document_type = ?
+            """,
+            [company_code or "PSP_VN", year, dtype],
+        ).fetchone()
+        next_number = int(current[0]) + 1 if current else 1
+        prefix = f"{company_code or 'PSP_VN'}-{year}-{dtype}-"
+        conn.execute(
+            """
+            DELETE FROM fi_number_ranges
+            WHERE company_code = ? AND fiscal_year = ? AND document_type = ?
+            """,
+            [company_code or "PSP_VN", year, dtype],
+        )
+        conn.execute(
+            """
+            INSERT INTO fi_number_ranges (company_code, fiscal_year, document_type, prefix, current_number)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            [company_code or "PSP_VN", year, dtype, prefix, next_number],
+        )
+        conn.execute(
+            "UPDATE journal_entries SET document_number = ? WHERE id = ?",
+            [f"{prefix}{next_number:06d}", je_id],
+        )
 
 
 def _ensure_audit_trail_action_constraint(conn: duckdb.DuckDBPyConnection) -> None:

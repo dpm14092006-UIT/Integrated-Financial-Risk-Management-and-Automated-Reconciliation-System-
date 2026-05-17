@@ -2,11 +2,10 @@
 
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
-import { useQuery } from "@tanstack/react-query";
 
-import { reconciliationService } from "../../lib/services";
 import { useAuthStore } from "../../store/auth";
 import { useLanguage, type Locale } from "../../lib/i18n";
+import { useReconciliationSummary } from "../../hooks/useReconciliation";
 import { LanguageToggle } from "./LanguageToggle";
 
 const NAV = [
@@ -188,8 +187,8 @@ function getCrumb(pathname: string, tab: string | null): string[] {
 function Brand() {
   return (
     <div className="brand">
-      <div className="brand-mark">S</div>
-      <span>Sentinel</span>
+      <div className="brand-mark">I</div>
+      <span>IFRMARS</span>
       <span
         style={{
           fontFamily: "var(--mono)",
@@ -290,12 +289,14 @@ function TopBar({ crumb }: { crumb?: string[] }) {
 function Sidebar({ active }: { active: string }) {
   const user = useAuthStore((s) => s.user);
   const { locale } = useLanguage();
-  const { data: reconItems = [] } = useQuery({
-    queryKey: ["reconciliation", "ALL"],
-    queryFn: () => reconciliationService.listResults({}),
-    enabled: Boolean(user),
-  });
-  const worklistCount = reconItems.filter((item) => item.match_type === "UNMATCHED" || item.match_type === "PARTIAL").length;
+  const { data: summary } = useReconciliationSummary();
+  const isAuthed = Boolean(user);
+  const worklistCount = (summary?.unmatched ?? 0) + (summary?.partial ?? 0);
+  const dynamicBadges: Record<string, string | undefined> = {
+    worklist: isAuthed && worklistCount > 0 ? String(worklistCount) : undefined,
+    partial: isAuthed && summary?.partial ? String(summary.partial) : undefined,
+    matched: isAuthed && summary?.matched ? String(summary.matched) : undefined,
+  };
 
   return (
     <div className="sb">
@@ -304,7 +305,7 @@ function Sidebar({ active }: { active: string }) {
           <div className="sb-lbl">{tx(group.grp, locale)}</div>
           <div style={{ display: "flex", flexDirection: "column", gap: 1 }}>
             {group.items.map((item) => {
-              const badge = item.k === "worklist" ? (worklistCount > 0 ? String(worklistCount) : undefined) : item.bdg;
+              const badge = dynamicBadges[item.k] ?? item.bdg;
               return (
                 <Link key={item.k} href={item.href} className={"sb-item" + (active === item.k ? " on" : "")}>
                   <span className="sb-ico">{item.ic}</span>

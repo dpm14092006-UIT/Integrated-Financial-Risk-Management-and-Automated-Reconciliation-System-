@@ -282,8 +282,9 @@ async def read_trial_balance(
     conn: Annotated[duckdb.DuckDBPyConnection, Depends(get_db)],
     as_of: date = Query(...),
     currency: str = Query(default="VND"),
+    ledger_code: str = Query(default="VAS"),
 ):
-    return get_trial_balance(conn, as_of=as_of, currency=currency)
+    return get_trial_balance(conn, as_of=as_of, currency=currency, ledger_code=ledger_code.upper())
 
 
 @router.get(
@@ -309,8 +310,9 @@ async def read_balance_sheet(
     conn: Annotated[duckdb.DuckDBPyConnection, Depends(get_db)],
     as_of: date = Query(...),
     currency: str = Query(default="VND"),
+    ledger_code: str = Query(default="VAS"),
 ):
-    return get_balance_sheet(conn, as_of=as_of, currency=currency)
+    return get_balance_sheet(conn, as_of=as_of, currency=currency, ledger_code=ledger_code.upper())
 
 
 @router.get(
@@ -323,8 +325,9 @@ async def read_income_statement(
     from_date: date = Query(...),
     to_date: date = Query(...),
     currency: str = Query(default="VND"),
+    ledger_code: str = Query(default="VAS"),
 ):
-    return get_income_statement(conn, from_date=from_date, to_date=to_date, currency=currency)
+    return get_income_statement(conn, from_date=from_date, to_date=to_date, currency=currency, ledger_code=ledger_code.upper())
 
 
 @router.get(
@@ -337,8 +340,9 @@ async def read_cash_flow(
     from_date: date = Query(...),
     to_date: date = Query(...),
     currency: str = Query(default="VND"),
+    ledger_code: str = Query(default="VAS"),
 ):
-    return get_cash_flow_statement(conn, from_date=from_date, to_date=to_date, currency=currency)
+    return get_cash_flow_statement(conn, from_date=from_date, to_date=to_date, currency=currency, ledger_code=ledger_code.upper())
 
 
 @router.get(
@@ -353,6 +357,7 @@ async def read_vas_report_package(
     to_date: date = Query(...),
     currency: str = Query(default="VND"),
     company_code: str = Query(default="PSP_VN"),
+    ledger_code: str = Query(default="VAS"),
 ):
     return get_vas_report_package(
         conn,
@@ -360,6 +365,7 @@ async def read_vas_report_package(
         to_date=to_date,
         currency=currency,
         company_code=company_code,
+        ledger_code=ledger_code.upper(),
     )
 
 
@@ -427,11 +433,12 @@ async def export_financial_report_csv(
     from_date: Optional[date] = Query(None),
     to_date: Optional[date] = Query(None),
     currency: str = Query(default="VND"),
+    ledger_code: str = Query(default="VAS"),
 ):
     if report_name == "trial-balance":
         if not as_of:
             raise HTTPException(status_code=400, detail="as_of is required")
-        report = get_trial_balance(conn, as_of=as_of, currency=currency)
+        report = get_trial_balance(conn, as_of=as_of, currency=currency, ledger_code=ledger_code.upper())
         rows = [["code", "name", "account_type", "total_debit", "total_credit", "net_balance"]]
         rows += [[r.code, r.name, r.account_type, r.total_debit, r.total_credit, r.net_balance] for r in report.rows]
         rows.append(["TOTAL", "", "", report.total_debit, report.total_credit, "BALANCED" if report.is_balanced else "DIFFERENCE"])
@@ -439,7 +446,7 @@ async def export_financial_report_csv(
     if report_name == "balance-sheet":
         if not as_of:
             raise HTTPException(status_code=400, detail="as_of is required")
-        report = get_balance_sheet(conn, as_of=as_of, currency=currency)
+        report = get_balance_sheet(conn, as_of=as_of, currency=currency, ledger_code=ledger_code.upper())
         rows = [["section", "code", "label", "amount"]]
         rows += [["ASSET", r.code, r.label, r.amount] for r in report.assets]
         rows += [["LIABILITY", r.code, r.label, r.amount] for r in report.liabilities]
@@ -449,7 +456,7 @@ async def export_financial_report_csv(
     if report_name == "income-statement":
         if not from_date or not to_date:
             raise HTTPException(status_code=400, detail="from_date and to_date are required")
-        report = get_income_statement(conn, from_date=from_date, to_date=to_date, currency=currency)
+        report = get_income_statement(conn, from_date=from_date, to_date=to_date, currency=currency, ledger_code=ledger_code.upper())
         rows = [["section", "code", "label", "amount"]]
         rows += [["REVENUE", r.code, r.label, r.amount] for r in report.revenue]
         rows += [["EXPENSE", r.code, r.label, r.amount] for r in report.expenses]
@@ -458,7 +465,7 @@ async def export_financial_report_csv(
     if report_name == "cash-flow":
         if not from_date or not to_date:
             raise HTTPException(status_code=400, detail="from_date and to_date are required")
-        report = get_cash_flow_statement(conn, from_date=from_date, to_date=to_date, currency=currency)
+        report = get_cash_flow_statement(conn, from_date=from_date, to_date=to_date, currency=currency, ledger_code=ledger_code.upper())
         rows = [["section", "code", "label", "amount"]]
         rows += [["OPERATING", r.code, r.label, r.amount] for r in report.operating]
         rows += [["INVESTING", r.code, r.label, r.amount] for r in report.investing]
@@ -468,7 +475,7 @@ async def export_financial_report_csv(
     if report_name == "vas-package":
         if not from_date or not to_date:
             raise HTTPException(status_code=400, detail="from_date and to_date are required")
-        report = get_vas_report_package(conn, from_date=from_date, to_date=to_date, currency=currency)
+        report = get_vas_report_package(conn, from_date=from_date, to_date=to_date, currency=currency, ledger_code=ledger_code.upper())
         rows = [["section", "code", "label", "account_type", "amount", "vas_code", "vas_label"]]
         mapping_by_code = {m.account_code: m for m in report.mappings}
         rows += [

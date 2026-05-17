@@ -8,13 +8,14 @@ try:
 except TypeError:
     import redis.asyncio as aioredis
 
-from app.core.events import BaseEvent, EventType, JournalPostedEvent, ReconciliationEvent, RiskAlertEvent
+from app.core.events import BaseEvent, EventType, JournalPostedEvent, ReconciliationEvent, RiskAlertEvent, TransactionImportEvent
 
 
 EVENT_CLASS_MAP = {
     EventType.RISK_ALERT: RiskAlertEvent,
     EventType.RECON_COMPLETED: ReconciliationEvent,
     EventType.JOURNAL_POSTED: JournalPostedEvent,
+    EventType.TRANSACTION_IMPORT: TransactionImportEvent,
 }
 
 

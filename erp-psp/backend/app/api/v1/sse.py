@@ -12,9 +12,9 @@ from app.core.rbac import Role, require_role
 router = APIRouter(tags=["events"])
 
 ROLE_CHANNELS = {
-    Role.CFO: ["risk.alerts", "recon.updates", "ledger.posts"],
-    Role.FINANCE: ["recon.updates", "ledger.posts"],
-    Role.ADMIN: ["risk.alerts", "recon.updates", "ledger.posts"],
+    Role.CFO: ["risk.alerts", "recon.updates", "ledger.posts", "transaction.imports"],
+    Role.FINANCE: ["recon.updates", "ledger.posts", "transaction.imports"],
+    Role.ADMIN: ["risk.alerts", "recon.updates", "ledger.posts", "transaction.imports"],
     Role.VIEWER: ["recon.updates"],
 }
 

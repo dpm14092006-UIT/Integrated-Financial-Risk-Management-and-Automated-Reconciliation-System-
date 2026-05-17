@@ -94,7 +94,7 @@ export function FinanceShell({ children }: { children: React.ReactNode }) {
       <header className="col-span-2 bg-fin-bg1 border-b border-fin-border flex items-center px-4 gap-3">
         <div className="flex items-center gap-2 font-display text-[14px] font-bold text-fin-text0">
           <span className="w-2 h-2 rounded-full bg-fin-green-md" />
-          SENTINEL ERP
+          IFRMARS
         </div>
         <span className="w-px h-5 bg-fin-border mx-1" />
         <span className="text-[10px] text-fin-green-md border border-fin-green-md px-2 py-[2px] rounded-sm tracking-widest2">

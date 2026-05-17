@@ -4,7 +4,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useS
 
 export type Locale = "vi" | "en";
 
-const STORAGE_KEY = "sentinel:locale";
+const STORAGE_KEY = "ifrmars:locale";
 
 const DICTIONARY = {
   vi: {

@@ -119,7 +119,7 @@ export default function TransactionsPage() {
 
   useEffect(() => {
     const onImportSignal = (event: StorageEvent) => {
-      if (event.key === "sentinel:transactions:last-import") refresh();
+      if (event.key === "ifrmars:transactions:last-import") refresh();
     };
     window.addEventListener("storage", onImportSignal);
     return () => window.removeEventListener("storage", onImportSignal);

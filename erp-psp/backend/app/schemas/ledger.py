@@ -18,6 +18,15 @@ class JournalLineCreate(BaseModel):
     memo: Optional[str] = None
     source_document_type: Optional[str] = None
     source_document_id: Optional[UUID] = None
+    posting_key: Optional[str] = None
+    line_item_no: Optional[int] = None
+    account_type: Optional[str] = None
+    open_item_managed: bool = False
+    ledger_code: str = "VAS"
+    cost_center_code: Optional[str] = None
+    profit_center_code: Optional[str] = None
+    internal_order_code: Optional[str] = None
+    tax_code: Optional[str] = None
 
 
 class JournalLine(JournalLineCreate):
@@ -39,6 +48,9 @@ class JournalEntryCreate(BaseModel):
     created_by: str
     company_code: str = "PSP_VN"
     business_area: str = "PAYMENTS"
+    document_type: str = "SA"
+    ledger_code: str = "VAS"
+    reversal_reason_code: Optional[str] = None
     lines: list[JournalLineCreate]
 
 
@@ -51,6 +63,9 @@ class JournalEntryDraftCreate(BaseModel):
     description: str
     company_code: str = "PSP_VN"
     business_area: str = "PAYMENTS"
+    document_type: str = "SA"
+    ledger_code: str = "VAS"
+    reversal_reason_code: Optional[str] = None
     lines: list[JournalLineCreate]
     # created_by lấy từ JWT token, không nhận từ body
 
@@ -67,6 +82,10 @@ class JournalEntry(BaseModel):
     fiscal_period_id: Optional[UUID] = None
     company_code: str = "PSP_VN"
     business_area: str = "PAYMENTS"
+    document_number: Optional[str] = None
+    document_type: str = "SA"
+    fiscal_year: Optional[int] = None
+    ledger_code: str = "VAS"
 
     # Approval workflow
     approved_by: Optional[str] = None
@@ -78,6 +97,9 @@ class JournalEntry(BaseModel):
     # Reversing entry
     is_reversing: bool = False
     original_entry_id: Optional[UUID] = None
+    reversal_reason_code: Optional[str] = None
+    reversal_date: Optional[date] = None
+    original_document_number: Optional[str] = None
 
     created_at: datetime
     lines: list[JournalLine]

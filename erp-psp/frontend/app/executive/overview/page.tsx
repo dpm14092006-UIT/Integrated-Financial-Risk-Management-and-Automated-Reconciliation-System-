@@ -19,6 +19,7 @@ import { KpiCard } from "../../../components/ui/KpiCard";
 import { Chip } from "../../../components/ui/Chip";
 import { Button } from "../../../components/ui/Button";
 import { reconciliationService } from "../../../lib/services";
+import { useReconciliationSummary } from "../../../hooks/useReconciliation";
 import { useRealtimeStore } from "../../../store/realtime";
 import { formatVND } from "../../../lib/formatters";
 import { cn } from "../../../lib/cn";
@@ -26,21 +27,18 @@ import { cn } from "../../../lib/cn";
 export default function CFOOverviewPage() {
   const [today, setToday] = useState("");
   useEffect(() => { setToday(new Date().toLocaleDateString("vi-VN")); }, []);
+  const { data: summary } = useReconciliationSummary();
   const { data: results = [] } = useQuery({
-    queryKey: ["reconciliation", "ALL"],
-    queryFn: () => reconciliationService.listResults({}),
+    queryKey: ["reconciliation", "results", "attention", 20],
+    queryFn: () => reconciliationService.listResults({ limit: 20 }),
     refetchInterval: 60_000,
   });
 
-  const counts = useMemo(() => {
-    const buckets = { MATCHED: 0, PARTIAL: 0, UNMATCHED: 0 };
-    for (const r of results) {
-      if (r.match_type === "MATCHED") buckets.MATCHED++;
-      else if (r.match_type === "PARTIAL") buckets.PARTIAL++;
-      else if (r.match_type === "UNMATCHED") buckets.UNMATCHED++;
-    }
-    return buckets;
-  }, [results]);
+  const counts = {
+    MATCHED: summary?.matched ?? 0,
+    PARTIAL: summary?.partial ?? 0,
+    UNMATCHED: summary?.unmatched ?? 0,
+  };
 
   const partialList = useMemo(
     () => results.filter((r) => r.match_type === "PARTIAL" || r.match_type === "UNMATCHED").slice(0, 5),
@@ -207,7 +205,7 @@ export default function CFOOverviewPage() {
           <Panel theme="dark" className="flex flex-col">
             <PanelHead theme="dark">
               <PanelTitle theme="dark">Risk alerts</PanelTitle>
-              <PanelTag variant="ai">AI SENTINEL</PanelTag>
+              <PanelTag variant="ai">AI IFRMARS</PanelTag>
             </PanelHead>
             <div className="flex-1 overflow-y-auto max-h-[200px]">
               {alertsToRender.map((a) => (

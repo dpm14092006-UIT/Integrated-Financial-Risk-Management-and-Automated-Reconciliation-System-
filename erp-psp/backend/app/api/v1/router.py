@@ -4,7 +4,7 @@ from typing import Annotated, Any
 import duckdb
 from fastapi import APIRouter, Depends, Query
 
-from app.api.v1 import accounting, ap, ar, auth, compliance, governance, ibm, ml, pre_screening, reconciliation, sse, transactions
+from app.api.v1 import accounting, ap, ar, auth, compliance, credit, governance, ibm, legal, ml, pre_screening, reconciliation, sse, subledger, transactions
 from app.api.v1.ledger import router as ledger_router
 from app.core.circuit_breaker import ai_engine_breaker
 from app.core.dependencies import get_db
@@ -17,6 +17,9 @@ router.include_router(ar.router)
 router.include_router(ap.router)
 router.include_router(accounting.router)
 router.include_router(ledger_router)
+router.include_router(subledger.router)
+router.include_router(credit.router)
+router.include_router(legal.router)
 router.include_router(reconciliation.router)
 router.include_router(ibm.router)
 router.include_router(ml.router)
