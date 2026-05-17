@@ -33,8 +33,8 @@ from app.schemas.ledger import (
     TrialBalance,
     VASReportPackage,
 )
-from app.services import audit_service
-from app.services.fx_service import get_fx_rate, run_fx_revaluation, upsert_fx_rate
+from app.services import audit_service, governance_service
+from app.services.fx_service import get_fx_rate, run_fx_revaluation
 from app.services.ledger_service import (
     approve_journal,
     close_fiscal_period,
@@ -238,24 +238,26 @@ async def list_journal_entries(
         params + [limit, offset],
     ).fetchall()
 
-    result = []
-    for r in rows:
-        entry_id = r[0]
-        lines_rows = conn.execute(
-            """
+    entry_ids = [r[0] for r in rows]
+    lines_by_entry: dict = {}
+    if entry_ids:
+        placeholders = ", ".join("?" for _ in entry_ids)
+        all_lines = conn.execute(
+            f"""
             SELECT id, entry_id, account_id, debit, credit, currency, exchange_rate, memo
-            FROM journal_lines WHERE entry_id = ?
+            FROM journal_lines WHERE entry_id IN ({placeholders})
             """,
-            [str(entry_id)],
+            [str(eid) for eid in entry_ids],
         ).fetchall()
-        lines = [
-            {
+        for lr in all_lines:
+            lines_by_entry.setdefault(str(lr[1]), []).append({
                 "id": lr[0], "entry_id": lr[1], "account_id": lr[2],
                 "debit": lr[3], "credit": lr[4], "currency": lr[5],
                 "exchange_rate": lr[6], "memo": lr[7],
-            }
-            for lr in lines_rows
-        ]
+            })
+
+    result = []
+    for r in rows:
         result.append(JournalEntry(
             id=r[0], entry_date=r[1], reference=r[2], description=r[3],
             created_by=r[4], status=r[5], posting_date=r[6], fiscal_period_id=r[7],
@@ -264,7 +266,7 @@ async def list_journal_entries(
             is_reversing=bool(r[13]), original_entry_id=r[14],
             created_at=r[15], document_date=r[16],
             company_code=r[17] or "PSP_VN", business_area=r[18] or "PAYMENTS",
-            lines=lines,
+            lines=lines_by_entry.get(str(r[0]), []),
         ))
     return result
 
@@ -616,58 +618,37 @@ async def list_blacklist(
 
 @router.post(
     "/blacklist",
-    response_model=BlacklistEntry,
+    response_model=dict,
     status_code=status.HTTP_201_CREATED,
     dependencies=[Depends(require_role(Role.COMPLIANCE, Role.ADMIN))],
-    summary="Thêm entry vào blacklist",
+    summary="Khởi tạo yêu cầu thêm blacklist entry",
 )
 async def add_blacklist_entry(
     payload: BlacklistEntryCreate,
     conn: Annotated[duckdb.DuckDBPyConnection, Depends(get_db)],
     current_user: Annotated[dict, Depends(get_current_user)],
 ):
-    from uuid import uuid4
-    from datetime import datetime, timezone
-
-    entry_id = str(uuid4())
-    now = datetime.now(timezone.utc)
-    added_by = current_user["sub"]
-
-    conn.execute(
-        """
-        INSERT INTO blacklist_entries
-            (id, entry_type, value, list_name, reason, severity, is_active, added_by, added_at, expires_at)
-        VALUES (?, ?, ?, ?, ?, ?, TRUE, ?, ?, ?)
-        """,
-        [
-            entry_id, payload.entry_type, payload.value, payload.list_name,
-            payload.reason, payload.severity, added_by, now, payload.expires_at,
-        ],
-    )
-
-    audit_service.log(
+    request = governance_service.create_master_data_approval_request(
         conn,
-        entity_type="blacklist_entry",
-        entity_id=entry_id,
+        entity_type="BLACKLIST_ENTRY",
         action="CREATE",
-        performed_by=added_by,
-        field_name="value",
-        new_value=f"{payload.entry_type}:{payload.value} ({payload.list_name}/{payload.severity})",
+        payload=payload.model_dump(mode="json"),
+        requested_by=current_user["sub"],
         reason=payload.reason,
     )
-
-    return BlacklistEntry(
-        id=entry_id, entry_type=payload.entry_type, value=payload.value,
-        list_name=payload.list_name, reason=payload.reason, severity=payload.severity,
-        is_active=True, added_by=added_by, added_at=now, expires_at=payload.expires_at,
-    )
+    return {
+        "status": "PENDING_APPROVAL",
+        "request_id": request["id"],
+        "entity_type": "BLACKLIST_ENTRY",
+        "detail": "Blacklist entry queued for approval",
+    }
 
 
 @router.patch(
     "/blacklist/{entry_id}/deactivate",
     response_model=dict,
     dependencies=[Depends(require_role(Role.COMPLIANCE, Role.ADMIN))],
-    summary="Vô hiệu hóa blacklist entry",
+    summary="Khởi tạo yêu cầu vô hiệu hóa blacklist entry",
 )
 async def deactivate_blacklist_entry(
     entry_id: UUID,
@@ -682,24 +663,19 @@ async def deactivate_blacklist_entry(
     if row is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy entry hoặc đã bị vô hiệu hóa")
 
-    conn.execute(
-        "UPDATE blacklist_entries SET is_active = FALSE WHERE id = ?",
-        [str(entry_id)],
-    )
-
-    audit_service.log(
+    request = governance_service.create_master_data_approval_request(
         conn,
-        entity_type="blacklist_entry",
-        entity_id=str(entry_id),
-        action="UPDATE",
-        performed_by=current_user["sub"],
-        field_name="is_active",
-        old_value="TRUE",
-        new_value="FALSE",
+        entity_type="BLACKLIST_ENTRY",
+        action="DEACTIVATE",
+        payload={"id": str(entry_id)},
+        requested_by=current_user["sub"],
         reason=reason,
     )
-
-    return {"detail": f"Entry {row[1]} ({row[2]}) đã được vô hiệu hóa"}
+    return {
+        "status": "PENDING_APPROVAL",
+        "request_id": request["id"],
+        "detail": f"Deactivation request submitted for entry {row[1]} ({row[2]})",
+    }
 
 
 # ── AUDIT TRAIL ───────────────────────────────────────────────────────────────
@@ -783,24 +759,28 @@ async def get_current_fx_rate(
 @router.post(
     "/fx-rates",
     response_model=dict,
-    status_code=status.HTTP_200_OK,
+    status_code=status.HTTP_202_ACCEPTED,
     dependencies=[Depends(require_role(Role.FINANCE, Role.ADMIN))],
-    summary="Thêm/cập nhật FX rate",
+    summary="Khởi tạo yêu cầu thêm/cập nhật FX rate",
 )
 async def upsert_rate(
     payload: FxRateUpsertRequest,
     conn: Annotated[duckdb.DuckDBPyConnection, Depends(get_db)],
     current_user: Annotated[dict, Depends(get_current_user)],
 ):
-    return upsert_fx_rate(
+    request = governance_service.create_master_data_approval_request(
         conn,
-        rate_date=payload.rate_date,
-        from_currency=payload.from_currency,
-        to_currency=payload.to_currency,
-        rate=payload.rate,
-        source=payload.source,
-        updated_by=current_user["sub"],
+        entity_type="FX_RATE",
+        action="UPDATE",
+        payload=payload.model_dump(mode="json"),
+        requested_by=current_user["sub"],
+        reason=f"FX rate update request from {payload.source}",
     )
+    return {
+        "status": "PENDING_APPROVAL",
+        "request_id": request["id"],
+        "detail": f"FX rate {payload.from_currency}/{payload.to_currency} queued for approval",
+    }
 
 
 class FxRevaluationRequest(BaseModel):

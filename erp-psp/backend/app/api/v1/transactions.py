@@ -18,6 +18,7 @@ from app.core.dependencies import get_db, get_event_publisher
 from app.core.event_publisher import EventPublisher
 from app.core.rbac import Role, get_current_user, require_role
 from app.services import audit_service
+from app.services import governance_service
 from app.services.ledger_service import create_reversing_entry
 from app.services.pre_screening_service import screen as pre_screen
 from app.services.risk_service import score_transaction, score_transactions_batch
@@ -29,9 +30,6 @@ router = APIRouter(
     dependencies=[Depends(require_role(Role.FINANCE, Role.CFO, Role.COMPLIANCE, Role.ADMIN))],
 )
 
-RISK_MEDIUM_THRESHOLD = 0.85
-RISK_HIGH_THRESHOLD = 0.95
-RISK_CRITICAL_THRESHOLD = 0.99
 TERMINAL_TRANSACTION_STATUSES = {"COMPLETED", "CANCELLED", "REVERSED", "VOIDED"}
 CONTROLLED_TRANSACTION_FIELDS = {
     "transaction_status",
@@ -255,6 +253,11 @@ def _get_transaction(conn: duckdb.DuckDBPyConnection, transaction_id: str) -> di
 
 
 def _ensure_transaction_mutable(transaction: dict[str, Any]) -> None:
+    if transaction.get("immutable_after_signoff"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Signed-off financial transactions are immutable; create a correction, reversal, or amendment record instead",
+        )
     if transaction["ledger_status"] in {"POSTED", "REVERSED"}:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -311,11 +314,23 @@ def _insert_transaction_row(conn: duckdb.DuckDBPyConnection, row: dict[str, Any]
     )
 
 
+_ALLOWED_UPDATE_COLUMNS = {
+    "txn_ref", "txn_date", "value_date", "amount", "currency", "channel", "direction",
+    "txn_type", "original_txn_ref", "counterparty_bank", "counterparty_account",
+    "merchant_code", "transaction_status", "ledger_status", "risk_status",
+    "workflow_status", "compliance_status", "classification", "pre_screen_result",
+    "risk_score", "risk_reason_codes", "sla_deadline", "assigned_to", "raw_payload",
+}
+
+
 def _replace_transaction_values(conn: duckdb.DuckDBPyConnection, transaction_id: str, updates: dict[str, Any]) -> None:
     if not conn.execute("SELECT 1 FROM transactions WHERE id = ?", [transaction_id]).fetchone():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Transaction not found")
     if not updates:
         return
+    bad_columns = set(updates) - _ALLOWED_UPDATE_COLUMNS
+    if bad_columns:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid columns: {', '.join(sorted(bad_columns))}")
     assignments = ", ".join(f"{column} = ?" for column in updates)
     conn.execute(
         f"UPDATE transactions SET {assignments} WHERE id = ?",
@@ -387,13 +402,19 @@ def _parse_date(value: str | None) -> date | None:
     return _parse_datetime(value).date()
 
 
-def _risk_level_from_score(score: float | None) -> str:
+def _risk_level_from_score(
+    score: float | None,
+    conn: duckdb.DuckDBPyConnection | None = None,
+) -> str:
     score = score or 0.0
-    if score >= RISK_CRITICAL_THRESHOLD:
+    if conn is not None:
+        level, _ = governance_service.score_to_risk_level(conn, score)
+        return level
+    if score >= governance_service._DEFAULT_POLICY["high_max"]:
         return "CRITICAL"
-    if score >= RISK_HIGH_THRESHOLD:
+    if score >= governance_service._DEFAULT_POLICY["medium_max"]:
         return "HIGH"
-    if score >= RISK_MEDIUM_THRESHOLD:
+    if score >= governance_service._DEFAULT_POLICY["low_max"]:
         return "MEDIUM"
     return "LOW"
 
@@ -403,6 +424,8 @@ def _workflow_for_risk_level(level: str) -> tuple[str, str, str, str]:
         return "COMPLETED", "SCORED", "RESOLVED", "NOT_APPLICABLE"
     if level == "MEDIUM":
         return "ON_HOLD", "UNDER_REVIEW", "IN_WORKLIST", "NOT_APPLICABLE"
+    if level == "CRITICAL":
+        return "ON_HOLD", "UNDER_REVIEW", "COMPLIANCE_REVIEW", "FLAGGED"
     return "ON_HOLD", "UNDER_REVIEW", "CFO_REVIEW", "FLAGGED"
 
 
@@ -762,8 +785,8 @@ async def create_transaction(
                 "created_at": _utcnow(),
             },
         )
-    except duckdb.ConstraintException as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except duckdb.ConstraintException:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Data conflict: a uniqueness or integrity constraint was violated")
 
     audit_service.log(
         conn,
@@ -790,7 +813,7 @@ async def create_transaction(
             score_transaction(conn, UUID(str(transaction_id)), publisher, settings),
             timeout=2.0,
         )
-        level = _risk_level_from_score(scored.score)
+        level = _risk_level_from_score(scored.score, conn)
         _, _, new_workflow, _ = _workflow_for_risk_level(level)
         risk_assessment = {
             "score": float(scored.score),
@@ -925,7 +948,7 @@ async def import_transactions_csv(
             settings,
         )
         for (transaction_id, txn_ref, original_txn_ref), scored in zip(pending_scores, scored_results, strict=True):
-            level = _risk_level_from_score(scored.score)
+            level = _risk_level_from_score(scored.score, conn)
             _, _, new_workflow, _ = _workflow_for_risk_level(level)
             audit_service.log(
                 conn,
@@ -1129,8 +1152,8 @@ async def update_transaction(
 
     try:
         _replace_transaction_values(conn, transaction_id, data)
-    except duckdb.ConstraintException as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except duckdb.ConstraintException:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Data conflict: a uniqueness or integrity constraint was violated")
     for field, new_value in data.items():
         audit_service.log(
             conn,
@@ -1301,9 +1324,13 @@ async def review_transaction(
       APPROVE → workflow_status=RESOLVED, transaction_status=COMPLETED
       REJECT  → workflow_status=CFO_REVIEW (escalate to CFO)
 
-    CFO reviewing HIGH or escalated MEDIUM (CFO_REVIEW):
-      APPROVE → workflow_status=RESOLVED, transaction_status=COMPLETED
-      REJECT  → workflow_status=ESCALATED, compliance_status=FLAGGED
+      COMPLIANCE reviewing CRITICAL (COMPLIANCE_REVIEW):
+        APPROVE → workflow_status=CFO_REVIEW
+        REJECT  → workflow_status=ESCALATED, compliance_status=FLAGGED
+
+      CFO reviewing HIGH or escalated MEDIUM (CFO_REVIEW):
+        APPROVE → workflow_status=RESOLVED, transaction_status=COMPLETED
+        REJECT  → workflow_status=ESCALATED, compliance_status=FLAGGED
     """
     action = payload.action.upper()
     if action not in {"APPROVE", "REJECT"}:
@@ -1314,7 +1341,7 @@ async def review_transaction(
     risk_score = existing.get("risk_score") or 0.0
 
     def risk_level(score: float) -> str:
-        return _risk_level_from_score(score)
+        return _risk_level_from_score(score, conn)
 
     level = risk_level(risk_score)
     wf = existing.get("workflow_status", "")
@@ -1328,6 +1355,8 @@ async def review_transaction(
     # Permission check
     if role in ("CHIEF_ACCOUNTANT", "ADMIN") and level == "MEDIUM" and wf in {"IN_WORKLIST", "UNDER_REVIEW"}:
         reviewer = "CHIEF_ACCOUNTANT"
+    elif role in ("COMPLIANCE", "ADMIN") and wf == "COMPLIANCE_REVIEW":
+        reviewer = "COMPLIANCE"
     elif role in ("CFO", "ADMIN") and (wf == "CFO_REVIEW" or (level in {"HIGH", "CRITICAL"} and wf in {"CFO_REVIEW", "UNDER_REVIEW"})):
         reviewer = "CFO"
     else:
@@ -1338,17 +1367,23 @@ async def review_transaction(
 
     # Determine new statuses
     if action == "APPROVE":
-        new_workflow = "RESOLVED"
-        new_txn_status = "COMPLETED"
-        new_risk_status = "SCORED"
-        new_compliance = existing.get("compliance_status", "NOT_APPLICABLE")
+        if reviewer == "COMPLIANCE":
+            new_workflow = "CFO_REVIEW"
+            new_txn_status = existing["transaction_status"]
+            new_risk_status = "UNDER_REVIEW"
+            new_compliance = existing.get("compliance_status", "FLAGGED")
+        else:
+            new_workflow = "RESOLVED"
+            new_txn_status = "COMPLETED"
+            new_risk_status = "SCORED"
+            new_compliance = existing.get("compliance_status", "NOT_APPLICABLE")
     else:  # REJECT
         if reviewer == "CHIEF_ACCOUNTANT":
             new_workflow = "CFO_REVIEW"
             new_txn_status = existing["transaction_status"]
             new_risk_status = "UNDER_REVIEW"
             new_compliance = existing.get("compliance_status", "NOT_APPLICABLE")
-        else:  # CFO rejects
+        else:
             new_workflow = "ESCALATED"
             new_txn_status = existing["transaction_status"]
             new_risk_status = "UNDER_REVIEW"
@@ -1365,8 +1400,8 @@ async def review_transaction(
                 "compliance_status": new_compliance,
             },
         )
-    except duckdb.ConstraintException as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except duckdb.ConstraintException:
+        raise HTTPException(status_code=409, detail="Data conflict: a uniqueness or integrity constraint was violated")
 
     audit_service.log(
         conn,

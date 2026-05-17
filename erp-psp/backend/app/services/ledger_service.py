@@ -44,6 +44,7 @@ from app.schemas.ledger import (
     VASReportPackage,
 )
 from app.services import audit_service
+from app.services import governance_service
 from app.services.pre_screening_service import get_approval_level
 
 if TYPE_CHECKING:
@@ -156,13 +157,16 @@ def approve_journal(
     _get_open_period_id(conn, entry_date)
 
     now = datetime.now(timezone.utc)
-    conn.execute(
-        """
-        UPDATE journal_entries
-        SET status = 'POSTED', approved_by = ?, approved_at = ?
-        WHERE id = ?
-        """,
-        [approved_by, now, je_id],
+    _rewrite_journal_entry(
+        conn,
+        je_id,
+        {
+            "status": "POSTED",
+            "approved_by": approved_by,
+            "approved_at": now,
+            "rejected_by": None,
+            "rejection_reason": None,
+        },
     )
 
     audit_service.log(
@@ -207,13 +211,16 @@ def reject_journal(
     if rejected_by == created_by:
         raise PermissionError("Maker-checker violation: cannot reject own entry")
 
-    conn.execute(
-        """
-        UPDATE journal_entries
-        SET status = 'REJECTED', rejected_by = ?, rejection_reason = ?
-        WHERE id = ?
-        """,
-        [rejected_by, reason, str(entry_id)],
+    _rewrite_journal_entry(
+        conn,
+        str(entry_id),
+        {
+            "status": "REJECTED",
+            "rejected_by": rejected_by,
+            "rejection_reason": reason,
+            "approved_by": None,
+            "approved_at": None,
+        },
     )
     audit_service.log(
         conn, entity_type="journal_entry", entity_id=entry_id,
@@ -1034,6 +1041,41 @@ def get_fiscal_periods(conn: duckdb.DuckDBPyConnection) -> list[dict]:
     ]
 
 
+def run_period_closing_procedures(
+    conn: duckdb.DuckDBPyConnection,
+    period_name: str,
+    closed_by: str,
+) -> dict:
+    """Orchestrate period-end closing: FX reval → depreciation → close."""
+    import logging
+    _logger = logging.getLogger(__name__)
+    results: dict = {"period": period_name, "steps": []}
+
+    # Step 1: FX Revaluation
+    try:
+        from app.services.fx_service import run_fx_revaluation
+        reval = run_fx_revaluation(conn, period_name, run_by=closed_by)
+        results["steps"].append({"step": "fx_revaluation", "status": "completed", "detail": reval})
+    except Exception as exc:
+        _logger.warning("FX revaluation skipped for %s: %s", period_name, exc)
+        results["steps"].append({"step": "fx_revaluation", "status": "skipped", "reason": str(exc)})
+
+    # Step 2: Depreciation
+    try:
+        from app.services.accounting_foundation_service import run_depreciation_for_period
+        depr = run_depreciation_for_period(conn, period_name, run_by=closed_by)
+        results["steps"].append({"step": "depreciation", "status": "completed", "detail": depr})
+    except Exception as exc:
+        _logger.warning("Depreciation skipped for %s: %s", period_name, exc)
+        results["steps"].append({"step": "depreciation", "status": "skipped", "reason": str(exc)})
+
+    # Step 3: Close period
+    close_result = close_fiscal_period(conn, period_name, closed_by=closed_by, reason="Automated period-end closing")
+    results["steps"].append({"step": "period_close", "status": "completed", "detail": close_result})
+    results["overall_status"] = close_result.status
+    return results
+
+
 def lock_fiscal_period(
     conn: duckdb.DuckDBPyConnection,
     period_name: str,
@@ -1181,6 +1223,41 @@ async def publish_journal_posted_if_large(
 
 # ── PRIVATE HELPERS ───────────────────────────────────────────────────────────
 
+def _rewrite_journal_entry(
+    conn: duckdb.DuckDBPyConnection,
+    entry_id: UUID | str,
+    updates: dict[str, object],
+) -> None:
+    exists = conn.execute(
+        "SELECT 1 FROM journal_entries WHERE id = ?",
+        [str(entry_id)],
+    ).fetchone()
+    if exists is None:
+        raise ValueError(f"Journal entry not found: {entry_id}")
+    temp_table = f"tmp_journal_entry_{uuid4().hex}"
+
+    conn.execute("BEGIN")
+    try:
+        conn.execute(
+            f"CREATE TEMP TABLE {temp_table} AS SELECT * FROM journal_entries WHERE id = ?",
+            [str(entry_id)],
+        )
+        for column, value in updates.items():
+            conn.execute(f"UPDATE {temp_table} SET {column} = ?", [value])
+        conn.execute("DELETE FROM journal_entries WHERE id = ?", [str(entry_id)])
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+    try:
+        conn.execute("BEGIN")
+        conn.execute(f"INSERT INTO journal_entries SELECT * FROM {temp_table}")
+        conn.execute(f"DROP TABLE {temp_table}")
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+
 def _validate_entry(entry: JournalEntryCreate) -> None:
     if not entry.company_code or not entry.business_area:
         raise ValueError("Journal entry requires company_code and business_area")
@@ -1230,6 +1307,7 @@ def _period_close_checks(
     start_date: date,
     end_date: date,
 ) -> list[FiscalPeriodCloseCheck]:
+    governance_service.run_sla_escalation(conn)
     pending_journals = conn.execute(
         """
         SELECT COUNT(*)
@@ -1259,6 +1337,25 @@ def _period_close_checks(
         """,
         [start_date, end_date],
     ).fetchone()[0]
+    unresolved_high_risk = conn.execute(
+        """
+        SELECT COUNT(*)
+        FROM transactions
+        WHERE txn_date::DATE BETWEEN ? AND ?
+          AND workflow_status IN ('CFO_REVIEW', 'COMPLIANCE_REVIEW', 'ESCALATED')
+        """,
+        [start_date, end_date],
+    ).fetchone()[0]
+    recon_signoff = governance_service.has_report_signoff(
+        conn,
+        report_type="RECONCILIATION_SUMMARY",
+        report_ref=period_name,
+    )
+    period_signoff = governance_service.has_report_signoff(
+        conn,
+        report_type="PERIOD_CLOSE_REPORT",
+        report_ref=period_name,
+    )
     return [
         FiscalPeriodCloseCheck(
             key="pending_journals",
@@ -1279,6 +1376,21 @@ def _period_close_checks(
             key="open_reconciliation_exceptions",
             ok=int(unreconciled or 0) == 0,
             detail=f"{int(unreconciled or 0)} unmatched/partial reconciliation results",
+        ),
+        FiscalPeriodCloseCheck(
+            key="unresolved_risk_compliance",
+            ok=int(unresolved_high_risk or 0) == 0,
+            detail=f"{int(unresolved_high_risk or 0)} unresolved CFO/compliance review items",
+        ),
+        FiscalPeriodCloseCheck(
+            key="reconciliation_signoff",
+            ok=bool(recon_signoff),
+            detail="Reconciliation summary sign-off captured" if recon_signoff else "Missing reconciliation summary sign-off",
+        ),
+        FiscalPeriodCloseCheck(
+            key="period_close_signoff",
+            ok=bool(period_signoff),
+            detail="Period close sign-off captured" if period_signoff else "Missing period close sign-off",
         ),
         FiscalPeriodCloseCheck(
             key="vas_report_package",

@@ -7,6 +7,7 @@ import pytest
 
 from app.db.migrations import create_all_tables
 from app.schemas.ledger import JournalEntryCreate, JournalLineCreate
+from app.services.governance_service import sign_report
 from app.services.ledger_service import (
     approve_journal,
     close_fiscal_period,
@@ -296,6 +297,8 @@ def test_period_close_runs_checklist_and_locks_period() -> None:
         ),
         auto_post=True,
     )
+    sign_report(conn, report_type="RECONCILIATION_SUMMARY", report_ref="2024-01", signed_off_by="chief.user")
+    sign_report(conn, report_type="PERIOD_CLOSE_REPORT", report_ref="2024-01", signed_off_by="cfo.user")
 
     result = close_fiscal_period(conn, "2024-01", closed_by="chief.user", reason="Month-end close")
 

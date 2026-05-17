@@ -13,21 +13,24 @@ from __future__ import annotations
 import json
 import sys
 from dataclasses import dataclass, field
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone
 from decimal import Decimal
 from uuid import UUID, uuid4
+
+import logging
 
 import duckdb
 import httpx
 
+from app.core.circuit_breaker import ai_engine_breaker
 from app.core.config import Settings, get_settings
 from app.core.events import RiskAlertEvent
 from app.services import audit_service
+from app.services import governance_service
 
-RISK_MEDIUM_THRESHOLD = 0.85
-RISK_HIGH_THRESHOLD = 0.95
-RISK_CRITICAL_THRESHOLD = 0.99
+_logger = logging.getLogger(__name__)
 
+_MAX_BATCH_SIZE = 1000
 
 @dataclass(frozen=True)
 class RiskScoreResult:
@@ -43,22 +46,13 @@ class RiskScoreResult:
     is_fallback: bool = False
     reason_codes: list[str] = field(default_factory=list)
 
-
-# ── SLA config per risk level ─────────────────────────────────────────────────
-
-_SLA_HOURS: dict[str, int] = {
-    "CRITICAL": 1,
-    "HIGH":     4,
-    "MEDIUM":   24,
-    "LOW":      72,
-}
-
-
-def compute_sla_deadline(risk_level: str, from_dt: datetime | None = None) -> datetime:
-    """Trả về SLA deadline UTC dựa trên risk level."""
-    base = from_dt or datetime.now(timezone.utc)
-    hours = _SLA_HOURS.get(risk_level.upper(), 72)
-    return base + timedelta(hours=hours)
+def compute_sla_deadline(
+    conn: duckdb.DuckDBPyConnection,
+    risk_level: str,
+    from_dt: datetime | None = None,
+) -> datetime:
+    """Trả về SLA deadline UTC dựa trên business policy đang active."""
+    return governance_service.compute_sla_deadline(conn, risk_level, from_dt)
 
 def _replace_transaction_values(conn: duckdb.DuckDBPyConnection, txn_id: UUID, updates: dict[str, object]) -> None:
     if not conn.execute("SELECT 1 FROM transactions WHERE id = ?", [str(txn_id)]).fetchone():
@@ -104,35 +98,62 @@ async def score_transactions_batch(
         return []
 
     settings = settings or get_settings()
+    policy = governance_service.get_active_risk_policy(conn)
     txns_by_id = _get_transactions(conn, txn_ids)
     txns = [txns_by_id[str(txn_id)] for txn_id in txn_ids if str(txn_id) in txns_by_id]
     if len(txns) != len(txn_ids):
         missing = [str(txn_id) for txn_id in txn_ids if str(txn_id) not in txns_by_id]
         raise ValueError(f"Transaction not found: {', '.join(missing)}")
 
+    if len(txn_ids) > _MAX_BATCH_SIZE:
+        raise ValueError(f"Batch size {len(txn_ids)} exceeds max {_MAX_BATCH_SIZE}")
+
     is_fallback = False
-    try:
-        timeout = httpx.Timeout(15.0, connect=2.0)
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            response = await client.post(f"{settings.bentoml_url}/predict", json=txns)
-            response.raise_for_status()
-            payloads = response.json()
-        if not isinstance(payloads, list) or len(payloads) != len(txns):
-            raise ValueError("AI engine returned mismatched batch response")
-    except Exception as exc:
-        print(f"[RISK] ML engine unavailable for batch ({exc!r}), using rule-based fallback", file=sys.stderr)
+    if not ai_engine_breaker.allow_request():
+        _logger.warning("Circuit breaker OPEN — skipping ML engine, using fallback")
         payloads = [
-            _rule_based_score(txn, _parse_reason_codes(txn.get("risk_reason_codes")))
+            _rule_based_score(
+                txn,
+                _parse_reason_codes(txn.get("risk_reason_codes")),
+                policy=policy,
+            )
             for txn in txns
         ]
         is_fallback = True
+    else:
+        try:
+            timeout = httpx.Timeout(15.0, connect=2.0)
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                response = await client.post(f"{settings.bentoml_url}/predict", json=txns)
+                response.raise_for_status()
+                payloads = response.json()
+            if not isinstance(payloads, list) or len(payloads) != len(txns):
+                raise ValueError("AI engine returned mismatched batch response")
+            ai_engine_breaker.record_success()
+        except Exception as exc:
+            ai_engine_breaker.record_failure()
+            _logger.warning("ML engine unavailable for batch (%r), using rule-based fallback", exc)
+            payloads = [
+                _rule_based_score(
+                    txn,
+                    _parse_reason_codes(txn.get("risk_reason_codes")),
+                    policy=policy,
+                )
+                for txn in txns
+            ]
+            is_fallback = True
 
     results: list[RiskScoreResult] = []
     for txn_id, txn, raw_payload in zip(txn_ids, txns, payloads, strict=True):
         existing_reason_codes = _parse_reason_codes(txn.get("risk_reason_codes"))
-        payload = _apply_business_risk_overlay(txn, dict(raw_payload), existing_reason_codes)
+        payload = _apply_business_risk_overlay(
+            txn,
+            dict(raw_payload),
+            existing_reason_codes,
+            policy=policy,
+        )
         score = float(payload["score"])
-        risk_level = str(payload["risk_level"])
+        risk_level, policy_version = governance_service.score_to_risk_level(conn, score)
         reason_codes: list[str] = list(payload.get("reason_codes", []))
         for code in existing_reason_codes:
             if code not in reason_codes:
@@ -144,8 +165,8 @@ async def score_transactions_batch(
             """
             INSERT INTO risk_scores (
                 id, transaction_id, score, ml_score, rule_score,
-                risk_level, reason_codes, model_version, is_fallback, scored_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                risk_level, reason_codes, model_version, is_fallback, scored_at, policy_version
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             [
                 str(risk_id), str(txn_id), score,
@@ -155,6 +176,7 @@ async def score_transactions_batch(
                 json.dumps(reason_codes),
                 payload.get("model_version", "fallback" if is_fallback else "unknown"),
                 is_fallback, scored_at,
+                policy_version,
             ],
         )
         conn.execute(
@@ -179,7 +201,7 @@ async def score_transactions_batch(
                 "risk_status": _score_to_risk_status(score, risk_level),
                 **_workflow_for_risk_level(risk_level),
                 "risk_reason_codes": json.dumps(reason_codes),
-                "sla_deadline": compute_sla_deadline(risk_level, scored_at),
+                "sla_deadline": compute_sla_deadline(conn, risk_level, scored_at),
             },
         )
         audit_service.log(
@@ -209,7 +231,7 @@ async def score_transactions_batch(
         )
         results.append(result)
 
-        if result.score >= RISK_HIGH_THRESHOLD:
+        if result.risk_level in {"HIGH", "CRITICAL"}:
             await publisher.publish(
                 RiskAlertEvent(
                     transaction_id=str(txn_id),
@@ -226,18 +248,24 @@ async def score_transactions_batch(
 
 # ── RULE-BASED FALLBACK ───────────────────────────────────────────────────────
 
-def _rule_based_score(txn: dict, existing_codes: list[str]) -> dict:
+def _thresholds(policy: dict[str, object] | None = None) -> tuple[float, float, float]:
+    policy = policy or governance_service._DEFAULT_POLICY
+    return float(policy["low_max"]), float(policy["medium_max"]), float(policy["high_max"])
+
+
+def _rule_based_score(txn: dict, existing_codes: list[str], *, policy: dict[str, object] | None = None) -> dict:
     """
     Rule-based scoring khi ML engine không available.
     Dựa trên: amount thresholds, channel risk, pre-screen codes, existing flags.
     """
     score = 0.0
     reason_codes: list[str] = list(existing_codes)
+    medium_threshold, high_threshold, critical_threshold = _thresholds(policy)
 
     # Pre-screen đã block → score cao ngay
     pre_screen = txn.get("pre_screen_result", "PROCEED")
     if pre_screen == "BLOCK":
-        score = max(score, 0.95)
+        score = max(score, high_threshold)
         reason_codes.append("PRE_SCREEN_BLOCKED")
     elif pre_screen == "REVIEW":
         score = max(score, 0.55)
@@ -248,21 +276,21 @@ def _rule_based_score(txn: dict, existing_codes: list[str]) -> dict:
         "BLACKLIST_UN_SANCTIONS", "BLACKLIST_EU_SANCTIONS",
     }
     if any(c in critical_codes for c in existing_codes):
-        score = max(score, 0.95)
+        score = max(score, critical_threshold)
 
     # High value alert từ pre-screen
     if "HIGH_VALUE_ALERT" in existing_codes:
-        score = max(score, RISK_MEDIUM_THRESHOLD)
+        score = max(score, medium_threshold)
         if "HIGH_VALUE_RULE" not in reason_codes:
             reason_codes.append("HIGH_VALUE_RULE")
 
     # Velocity flags
     if "VELOCITY_1H_HIGH" in existing_codes:
-        score = max(score, RISK_HIGH_THRESHOLD)
+        score = max(score, high_threshold)
     if "VELOCITY_24H_HIGH" in existing_codes:
-        score = max(score, RISK_MEDIUM_THRESHOLD)
+        score = max(score, medium_threshold)
     if "ROUND_AMOUNT_ALERT" in existing_codes:
-        score = max(score, RISK_MEDIUM_THRESHOLD)
+        score = max(score, medium_threshold)
         if "STRUCTURING_HEURISTIC" not in reason_codes:
             reason_codes.append("STRUCTURING_HEURISTIC")
 
@@ -271,22 +299,22 @@ def _rule_based_score(txn: dict, existing_codes: list[str]) -> dict:
     currency = txn.get("currency", "VND")
     if currency == "VND":
         if amount >= 20_000_000_000:
-            score = max(score, RISK_CRITICAL_THRESHOLD)
+            score = max(score, critical_threshold)
             if "EXTREME_VALUE" not in reason_codes:
                 reason_codes.append("EXTREME_VALUE")
         elif amount >= 10_000_000_000:
-            score = max(score, RISK_HIGH_THRESHOLD)
+            score = max(score, high_threshold)
             if "VERY_HIGH_VALUE" not in reason_codes:
                 reason_codes.append("VERY_HIGH_VALUE")
         elif amount >= 1_000_000_000:
-            score = max(score, RISK_MEDIUM_THRESHOLD)
+            score = max(score, medium_threshold)
             if "HIGH_VALUE" not in reason_codes:
                 reason_codes.append("HIGH_VALUE")
 
     # Channel risk
     channel = txn.get("channel", "")
     if channel in ("CRYPTO", "SWIFT"):
-        score = max(score, RISK_MEDIUM_THRESHOLD)
+        score = max(score, medium_threshold)
         if "HIGH_RISK_CHANNEL" not in reason_codes:
             reason_codes.append("HIGH_RISK_CHANNEL")
 
@@ -294,7 +322,7 @@ def _rule_based_score(txn: dict, existing_codes: list[str]) -> dict:
     if score == 0.0:
         score = 0.05
 
-    risk_level = _score_to_risk_level(score)
+    risk_level = _score_to_risk_level(score, policy=policy)
 
     return {
         "score": round(score, 4),
@@ -309,11 +337,18 @@ def _rule_based_score(txn: dict, existing_codes: list[str]) -> dict:
     }
 
 
-def _apply_business_risk_overlay(txn: dict, payload: dict, existing_codes: list[str]) -> dict:
+def _apply_business_risk_overlay(
+    txn: dict,
+    payload: dict,
+    existing_codes: list[str],
+    *,
+    policy: dict[str, object] | None = None,
+) -> dict:
     """Apply deterministic fintech risk floors after ML scoring so obvious signals are not under-classified."""
     adjusted = dict(payload)
     score = float(adjusted.get("score", 0.0))
     reason_codes: list[str] = list(adjusted.get("reason_codes", []))
+    medium_threshold, high_threshold, critical_threshold = _thresholds(policy)
 
     def add_reason(code: str) -> None:
         if code not in reason_codes:
@@ -342,41 +377,41 @@ def _apply_business_risk_overlay(txn: dict, payload: dict, existing_codes: list[
         "SANCTIONS_HIT",
     }
     if any(code in critical_codes for code in existing_codes) or scenario in {"SANCTIONS_HIT", "BLACKLIST_HIT"}:
-        raise_to(RISK_CRITICAL_THRESHOLD, "SANCTIONS_OR_BLACKLIST")
+        raise_to(critical_threshold, "SANCTIONS_OR_BLACKLIST")
 
     if currency == "VND":
         if amount >= 20_000_000_000:
-            raise_to(RISK_CRITICAL_THRESHOLD, "EXTREME_VALUE_VND")
+            raise_to(critical_threshold, "EXTREME_VALUE_VND")
         elif amount >= 10_000_000_000:
-            raise_to(RISK_HIGH_THRESHOLD, "VERY_HIGH_VALUE_VND")
+            raise_to(high_threshold, "VERY_HIGH_VALUE_VND")
         elif amount >= 5_000_000_000:
-            raise_to(RISK_MEDIUM_THRESHOLD, "HIGH_VALUE_VND")
+            raise_to(medium_threshold, "HIGH_VALUE_VND")
         elif amount >= 1_000_000_000:
-            raise_to(RISK_MEDIUM_THRESHOLD, "HIGH_VALUE_VND")
+            raise_to(medium_threshold, "HIGH_VALUE_VND")
     else:
         if amount >= 250_000:
-            raise_to(RISK_HIGH_THRESHOLD, "EXTREME_VALUE_FX")
+            raise_to(high_threshold, "EXTREME_VALUE_FX")
         elif amount >= 100_000:
-            raise_to(RISK_MEDIUM_THRESHOLD, "HIGH_VALUE_FX")
+            raise_to(medium_threshold, "HIGH_VALUE_FX")
 
     if channel == "CRYPTO" and is_cross_border:
-        raise_to(RISK_HIGH_THRESHOLD, "CRYPTO_CROSS_BORDER")
+        raise_to(high_threshold, "CRYPTO_CROSS_BORDER")
     elif channel == "CRYPTO":
-        raise_to(RISK_MEDIUM_THRESHOLD, "HIGH_RISK_CHANNEL")
+        raise_to(medium_threshold, "HIGH_RISK_CHANNEL")
 
     if fan_out_ratio >= 0.75:
-        raise_to(RISK_HIGH_THRESHOLD, "FAN_OUT_PATTERN")
+        raise_to(high_threshold, "FAN_OUT_PATTERN")
     elif fan_out_ratio >= 0.55:
-        raise_to(RISK_MEDIUM_THRESHOLD, "ELEVATED_FAN_OUT")
+        raise_to(medium_threshold, "ELEVATED_FAN_OUT")
 
     if bank_pair_freq >= 8:
-        raise_to(RISK_MEDIUM_THRESHOLD, "UNUSUAL_BANK_PAIR_FREQUENCY")
+        raise_to(medium_threshold, "UNUSUAL_BANK_PAIR_FREQUENCY")
 
     if scenario in {"ROUND_AMOUNT", "UNUSUAL_TIME"}:
-        raise_to(RISK_MEDIUM_THRESHOLD, f"SCENARIO_{scenario}")
+        raise_to(medium_threshold, f"SCENARIO_{scenario}")
 
     adjusted["score"] = round(score, 4)
-    adjusted["risk_level"] = _score_to_risk_level(score)
+    adjusted["risk_level"] = _score_to_risk_level(score, policy=policy)
     adjusted["reason_codes"] = reason_codes
     return adjusted
 
@@ -560,12 +595,13 @@ def _as_float(value: object) -> float:
         return 0.0
 
 
-def _score_to_risk_level(score: float) -> str:
-    if score >= RISK_CRITICAL_THRESHOLD:
+def _score_to_risk_level(score: float, *, policy: dict[str, object] | None = None) -> str:
+    medium_threshold, high_threshold, critical_threshold = _thresholds(policy)
+    if score >= critical_threshold:
         return "CRITICAL"
-    if score >= RISK_HIGH_THRESHOLD:
+    if score >= high_threshold:
         return "HIGH"
-    if score >= RISK_MEDIUM_THRESHOLD:
+    if score >= medium_threshold:
         return "MEDIUM"
     return "LOW"
 
@@ -596,9 +632,14 @@ def _workflow_for_risk_level(risk_level: str) -> dict[str, str]:
             "workflow_status": "IN_WORKLIST",
             "compliance_status": "NOT_APPLICABLE",
         }
+    if level == "CRITICAL":
+        return {
+            "transaction_status": "ON_HOLD",
+            "workflow_status": "COMPLIANCE_REVIEW",
+            "compliance_status": "FLAGGED",
+        }
     return {
         "transaction_status": "ON_HOLD",
         "workflow_status": "CFO_REVIEW",
         "compliance_status": "FLAGGED",
     }
-

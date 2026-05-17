@@ -17,6 +17,7 @@ from datetime import datetime, timezone, timedelta
 import duckdb
 
 from app.services import audit_service
+from app.services import governance_service
 
 
 @dataclass
@@ -428,19 +429,33 @@ def get_approval_level(
     entity_type: str,
     amount: Decimal,
     currency: str = "VND",
+    amount_basis: str = "GROSS",
 ) -> str:
     """
     Trả về level cần duyệt dựa trên amount và threshold config.
     Returns: AUTO | ACCOUNTANT | CHIEF_ACCOUNTANT | CFO
     """
+    normalized_entity = entity_type.upper()
+    comparable_amount = governance_service.get_approval_amount_basis(
+        normalized_entity,
+        amount,
+        amount_basis=amount_basis,
+    )
+    if currency.upper() != "VND":
+        comparable_amount = governance_service.convert_amount_to_vnd_equivalent(
+            conn,
+            amount=comparable_amount,
+            currency=currency,
+        )
+
     row = conn.execute(
         """
         SELECT auto_approve_limit, accountant_limit, chief_accountant_limit, cfo_required_above
         FROM approval_thresholds
-        WHERE entity_type = ? AND currency = ?
+        WHERE entity_type = ? AND currency = 'VND'
         LIMIT 1
         """,
-        [entity_type, currency],
+        [normalized_entity],
     ).fetchone()
 
     if row is None:
@@ -452,11 +467,11 @@ def get_approval_level(
         Decimal(str(row[2])), Decimal(str(row[3])),
     )
 
-    if amount >= cfo_limit:
+    if comparable_amount >= cfo_limit:
         return "CFO"
-    if amount >= chief_limit:
+    if comparable_amount >= chief_limit:
         return "CHIEF_ACCOUNTANT"
-    if amount > auto_limit:
+    if comparable_amount > auto_limit:
         return "ACCOUNTANT"
     return "AUTO"
 

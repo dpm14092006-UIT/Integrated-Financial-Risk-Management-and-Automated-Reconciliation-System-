@@ -282,8 +282,8 @@ def create_all_tables(conn: duckdb.DuckDBPyConnection) -> None:
                 CHECK (ledger_status IN ('NONE', 'DRAFT', 'PENDING_APPROVAL', 'POSTED', 'REVERSED', 'REJECTED')),
             risk_status VARCHAR NOT NULL DEFAULT 'UNSCORED'
                 CHECK (risk_status IN ('UNSCORED', 'PRE_SCREENING', 'BLOCKED', 'CLEARED', 'ML_SCORING', 'SCORED', 'FALLBACK_SCORED', 'UNDER_REVIEW', 'REVIEWED')),
-            workflow_status VARCHAR NOT NULL DEFAULT 'NONE'
-                CHECK (workflow_status IN ('NONE', 'AUTO_PROCESSED', 'IN_WORKLIST', 'ASSIGNED', 'IN_PROGRESS', 'ESCALATED', 'CFO_REVIEW', 'RESOLVED')),
+              workflow_status VARCHAR NOT NULL DEFAULT 'NONE'
+                  CHECK (workflow_status IN ('NONE', 'AUTO_PROCESSED', 'IN_WORKLIST', 'ASSIGNED', 'IN_PROGRESS', 'ESCALATED', 'CFO_REVIEW', 'COMPLIANCE_REVIEW', 'RESOLVED')),
             compliance_status VARCHAR NOT NULL DEFAULT 'NOT_APPLICABLE'
                 CHECK (compliance_status IN ('NOT_APPLICABLE', 'FLAGGED', 'UNDER_INVESTIGATION', 'CLEARED', 'STR_DRAFTED', 'STR_PENDING_REVIEW', 'STR_APPROVED', 'STR_SUBMITTED', 'STR_ACKNOWLEDGED')),
             classification VARCHAR,
@@ -446,6 +446,7 @@ def create_all_tables(conn: duckdb.DuckDBPyConnection) -> None:
         )
         """,
         "COMMENT ON TABLE risk_scores IS 'reason_codes: JSON array of rule IDs triggered (e.g. VELOCITY_ALERT, BLACKLIST_HIT). is_fallback = TRUE when ML unavailable and rule-based fallback was used.'",
+        "ALTER TABLE risk_scores ADD COLUMN IF NOT EXISTS policy_version INTEGER DEFAULT 1",
 
         # ── XAI EXPLANATIONS ──────────────────────────────────────────────────
         """
@@ -587,6 +588,68 @@ def create_all_tables(conn: duckdb.DuckDBPyConnection) -> None:
         )
         """,
         "COMMENT ON TABLE fx_rates IS 'Daily FX rates for multi-currency revaluation. source SBV = State Bank of Vietnam official rate.'",
+        """
+        CREATE TABLE IF NOT EXISTS risk_policy_configs (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            version INTEGER NOT NULL,
+            low_max DOUBLE NOT NULL DEFAULT 0.85,
+            medium_max DOUBLE NOT NULL DEFAULT 0.95,
+            high_max DOUBLE NOT NULL DEFAULT 0.99,
+            medium_sla_hours INTEGER NOT NULL DEFAULT 24,
+            high_sla_hours INTEGER NOT NULL DEFAULT 8,
+            critical_sla_hours INTEGER NOT NULL DEFAULT 2,
+            unmatched_recon_sla_hours INTEGER NOT NULL DEFAULT 24,
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+            updated_by VARCHAR NOT NULL DEFAULT 'system',
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS decision_overrides (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            entity_type VARCHAR NOT NULL,
+            entity_id UUID NOT NULL,
+            override_scope VARCHAR NOT NULL CHECK (override_scope IN ('RISK_DECISION', 'COMPLIANCE_DECISION')),
+            action VARCHAR NOT NULL CHECK (action IN ('APPROVE', 'BLOCK', 'HOLD', 'CLEAR')),
+            requested_by VARCHAR NOT NULL,
+            request_reason VARCHAR NOT NULL,
+            related_reason_codes VARCHAR NOT NULL DEFAULT '[]',
+            requires_second_approval BOOLEAN NOT NULL DEFAULT FALSE,
+            status VARCHAR NOT NULL DEFAULT 'APPROVED'
+                CHECK (status IN ('APPROVED', 'PENDING_SECOND_APPROVAL', 'REJECTED')),
+            approved_by VARCHAR,
+            approval_reason VARCHAR,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            approved_at TIMESTAMPTZ
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS report_signoffs (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            report_type VARCHAR NOT NULL CHECK (report_type IN ('RECONCILIATION_SUMMARY', 'STR_REPORT', 'PERIOD_CLOSE_REPORT')),
+            report_ref VARCHAR NOT NULL,
+            signed_off_by VARCHAR NOT NULL,
+            reason VARCHAR,
+            payload VARCHAR NOT NULL DEFAULT '{}',
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS master_data_approval_requests (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            entity_type VARCHAR NOT NULL CHECK (entity_type IN ('BLACKLIST_ENTRY', 'APPROVAL_THRESHOLD', 'FX_RATE')),
+            action VARCHAR NOT NULL CHECK (action IN ('CREATE', 'UPDATE', 'DEACTIVATE')),
+            payload VARCHAR NOT NULL,
+            status VARCHAR NOT NULL DEFAULT 'PENDING_APPROVAL'
+                CHECK (status IN ('PENDING_APPROVAL', 'APPROVED', 'REJECTED')),
+            requested_by VARCHAR NOT NULL,
+            approved_by VARCHAR,
+            rejected_by VARCHAR,
+            reason VARCHAR NOT NULL,
+            requested_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            decided_at TIMESTAMPTZ
+        )
+        """,
 
         # ── FX REVALUATION LOG ────────────────────────────────────────────────
         """
@@ -893,24 +956,71 @@ def create_all_tables(conn: duckdb.DuckDBPyConnection) -> None:
         "ALTER TABLE transactions ADD COLUMN IF NOT EXISTS company_code VARCHAR(20) DEFAULT 'PSP_VN'",
         "ALTER TABLE transactions ADD COLUMN IF NOT EXISTS business_area VARCHAR(20) DEFAULT 'PAYMENTS'",
 
+        # ── VELOCITY CONFIG ───────────────────────────────────────────────────
+        """
+        CREATE TABLE IF NOT EXISTS velocity_config (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            rule_name VARCHAR UNIQUE NOT NULL,
+            window_seconds INTEGER NOT NULL,
+            max_count INTEGER NOT NULL,
+            scope VARCHAR NOT NULL DEFAULT 'GLOBAL' CHECK (scope IN ('GLOBAL', 'ACCOUNT', 'MERCHANT')),
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+            updated_by VARCHAR NOT NULL DEFAULT 'system',
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+
+        # ── SLA BREACH LOG ───────────────────────────────────────────────────
+        """
+        CREATE TABLE IF NOT EXISTS sla_breach_log (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            entity_type VARCHAR NOT NULL,
+            entity_id UUID NOT NULL,
+            sla_deadline TIMESTAMPTZ NOT NULL,
+            breached_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            severity VARCHAR NOT NULL DEFAULT 'NORMAL' CHECK (severity IN ('LOW', 'NORMAL', 'HIGH', 'CRITICAL')),
+            resolved_at TIMESTAMPTZ,
+            resolved_by VARCHAR
+        )
+        """,
+
         # ── INDEXES ───────────────────────────────────────────────────────────
+        "ALTER TABLE transactions ADD COLUMN IF NOT EXISTS retention_class VARCHAR DEFAULT 'FINANCIAL_OPERATIONAL'",
+        "ALTER TABLE transactions ADD COLUMN IF NOT EXISTS immutable_after_signoff BOOLEAN DEFAULT FALSE",
+        "ALTER TABLE reconciliation_results ADD COLUMN IF NOT EXISTS retention_class VARCHAR DEFAULT 'RECONCILIATION_CONTROL'",
+        "ALTER TABLE journal_entries ADD COLUMN IF NOT EXISTS retention_class VARCHAR DEFAULT 'ACCOUNTING_RECORD'",
+        "ALTER TABLE str_reports ADD COLUMN IF NOT EXISTS retention_class VARCHAR DEFAULT 'COMPLIANCE_RECORD'",
+        "ALTER TABLE str_reports ADD COLUMN IF NOT EXISTS immutable_after_submission BOOLEAN DEFAULT FALSE",
         "CREATE INDEX IF NOT EXISTS idx_risk_scores_transaction_id ON risk_scores (transaction_id)",
         "CREATE INDEX IF NOT EXISTS idx_bank_statements_matched_status ON bank_statements (matched_status)",
         "CREATE INDEX IF NOT EXISTS idx_bank_statements_file_hash ON bank_statements (file_hash)",
+        "CREATE INDEX IF NOT EXISTS idx_decision_overrides_entity ON decision_overrides (entity_type, entity_id)",
+        "CREATE INDEX IF NOT EXISTS idx_report_signoffs_report ON report_signoffs (report_type, report_ref)",
+        "CREATE INDEX IF NOT EXISTS idx_master_data_approval_status ON master_data_approval_requests (entity_type, status)",
         "CREATE INDEX IF NOT EXISTS idx_bank_statements_txn_date ON bank_statements (txn_date)",
         "CREATE INDEX IF NOT EXISTS idx_bank_statements_bank_date ON bank_statements (bank_code, txn_date)",
+        "CREATE INDEX IF NOT EXISTS idx_bank_statements_bank_date_status ON bank_statements (bank_code, txn_date, matched_status)",
         "CREATE INDEX IF NOT EXISTS idx_reconciliation_results_match_created ON reconciliation_results (match_type, created_at)",
         "CREATE INDEX IF NOT EXISTS idx_reconciliation_results_statement ON reconciliation_results (statement_id)",
         "CREATE INDEX IF NOT EXISTS idx_reconciliation_results_transaction ON reconciliation_results (transaction_id)",
         "CREATE INDEX IF NOT EXISTS idx_audit_trail_entity ON audit_trail (entity_type, entity_id)",
         "CREATE INDEX IF NOT EXISTS idx_audit_trail_performed_at ON audit_trail (performed_at)",
         "CREATE INDEX IF NOT EXISTS idx_blacklist_value ON blacklist_entries (value)",
+        "CREATE INDEX IF NOT EXISTS idx_blacklist_type_value ON blacklist_entries (entry_type, value)",
         "CREATE INDEX IF NOT EXISTS idx_fiscal_periods_dates ON fiscal_periods (start_date, end_date)",
         "CREATE INDEX IF NOT EXISTS idx_journal_lines_cost_center ON journal_lines (cost_center_code)",
         "CREATE INDEX IF NOT EXISTS idx_journal_lines_profit_center ON journal_lines (profit_center_code)",
+        "CREATE INDEX IF NOT EXISTS idx_journal_lines_entry_account ON journal_lines (entry_id, account_id)",
+        "CREATE INDEX IF NOT EXISTS idx_journal_entries_status_period ON journal_entries (status, fiscal_period_id)",
         "CREATE INDEX IF NOT EXISTS idx_fixed_assets_status ON fixed_assets (status)",
         "CREATE INDEX IF NOT EXISTS idx_tax_documents_status ON tax_documents (status)",
         "CREATE INDEX IF NOT EXISTS idx_cost_allocation_runs_period ON cost_allocation_runs (period_name)",
+        "CREATE INDEX IF NOT EXISTS idx_transactions_created_status ON transactions (created_at, transaction_status)",
+        "CREATE INDEX IF NOT EXISTS idx_transactions_risk_score ON transactions (risk_score)",
+        "CREATE INDEX IF NOT EXISTS idx_transactions_merchant_date ON transactions (merchant_code, created_at)",
+        "CREATE INDEX IF NOT EXISTS idx_transactions_workflow ON transactions (workflow_status)",
+        "CREATE INDEX IF NOT EXISTS idx_transactions_channel ON transactions (channel)",
+        "CREATE INDEX IF NOT EXISTS idx_transactions_currency ON transactions (currency)",
     ]
 
     for stmt in statements:
