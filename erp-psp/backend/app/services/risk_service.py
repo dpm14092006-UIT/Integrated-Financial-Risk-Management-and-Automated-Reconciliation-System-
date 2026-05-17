@@ -32,6 +32,13 @@ _logger = logging.getLogger(__name__)
 
 _MAX_BATCH_SIZE = 1000
 
+# ── Risk thresholds (defaults; DB-backed risk_thresholds table is SSOT) ───────
+# These constants are kept for backward compatibility with tests and modules
+# that import them directly. New code should call ml_lifecycle_service.get_threshold().
+RISK_MEDIUM_THRESHOLD = 0.85
+RISK_HIGH_THRESHOLD = 0.95
+RISK_CRITICAL_THRESHOLD = 0.99
+
 @dataclass(frozen=True)
 class RiskScoreResult:
     id: UUID
