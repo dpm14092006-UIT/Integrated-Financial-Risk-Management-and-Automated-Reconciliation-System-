@@ -37,9 +37,9 @@ def _make_invoice(
 
 
 class TestCreateInvoice:
-    def test_returns_sent_status(self, conn):
+    def test_returns_posted_status(self, conn):
         inv = create_invoice(conn, _make_invoice())
-        assert inv.status in ("SENT", "POSTED")
+        assert inv.status == "POSTED"
         assert inv.id is not None
 
     def test_creates_journal_entry(self, conn):
@@ -137,11 +137,11 @@ class TestMarkPaid:
         result = mark_paid(conn, inv.id, payment_ref="PAY-SECOND", paid_by="finance@psp.vn")
         assert result.status == "PAID"
 
-    def test_void_status_fails(self, conn):
+    def test_cancelled_status_fails(self, conn):
         inv = create_invoice(conn, _make_invoice())
-        conn.execute("UPDATE invoices SET status = 'VOID' WHERE id = ?", [inv.id])
+        conn.execute("UPDATE invoices SET status = 'CANCELLED' WHERE id = ?", [inv.id])
         with pytest.raises(HTTPException) as exc_info:
-            mark_paid(conn, inv.id, payment_ref="PAY-VOID", paid_by="finance@psp.vn")
+            mark_paid(conn, inv.id, payment_ref="PAY-CANCELLED", paid_by="finance@psp.vn")
         assert exc_info.value.status_code == 409
 
 
@@ -206,9 +206,9 @@ class TestArStateMachineStrict:
 
     def test_cannot_mark_draft_not_receivable(self, conn):
         inv = create_invoice(conn, _make_invoice())
-        conn.execute("UPDATE invoices SET status = 'VOID' WHERE id = ?", [inv.id])
+        conn.execute("UPDATE invoices SET status = 'CANCELLED' WHERE id = ?", [inv.id])
         with pytest.raises(HTTPException) as exc_info:
-            mark_paid(conn, inv.id, payment_ref="VOID-PAY", paid_by="finance@psp.vn")
+            mark_paid(conn, inv.id, payment_ref="CANCELLED-PAY", paid_by="finance@psp.vn")
         assert exc_info.value.status_code == 409
 
     def test_journal_lines_balanced_for_invoice_creation(self, conn):

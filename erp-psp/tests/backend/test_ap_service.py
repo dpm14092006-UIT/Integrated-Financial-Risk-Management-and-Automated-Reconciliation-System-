@@ -40,9 +40,9 @@ def _make_bill(
 
 
 class TestCreateBill:
-    def test_returns_pending_status(self, conn):
+    def test_returns_draft_status(self, conn):
         bill = create_bill(conn, _make_bill())
-        assert bill.status in ("DRAFT", "PENDING")
+        assert bill.status == "DRAFT"
         assert bill.id is not None
 
     def test_audit_trail(self, conn):
@@ -226,7 +226,7 @@ class TestPaymentForecast:
             ).fetchone()[0]
             if paid_on_date > 0:
                 unpaid_on_date = conn.execute(
-                    "SELECT COUNT(*) FROM bills WHERE status IN ('PENDING', 'APPROVED') AND due_date = ?",
+                    "SELECT COUNT(*) FROM bills WHERE status IN ('DRAFT', 'APPROVED', 'POSTED', 'PARTIAL') AND due_date = ?",
                     [item.date],
                 ).fetchone()[0]
                 assert unpaid_on_date >= 0

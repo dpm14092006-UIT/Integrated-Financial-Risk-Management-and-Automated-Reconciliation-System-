@@ -67,7 +67,7 @@ def _insert_invoice(
     invoice: InvoiceCreate,
     created_at: datetime,
     invoice_status: str,
-) -> None:
+    ) -> None:
     conn.execute(
         """
         INSERT INTO invoices (
@@ -90,17 +90,20 @@ def _insert_invoice(
     )
 
 
+def _normalize_invoice_status(status: str | None) -> str:
+    normalized = (status or "DRAFT").upper()
+    if normalized == "SENT":
+        return "POSTED"
+    if normalized == "VOID":
+        return "CANCELLED"
+    return normalized
+
+
 def create_invoice(conn: duckdb.DuckDBPyConnection, invoice: InvoiceCreate) -> Invoice:
     invoice_id = uuid4()
     now = utcnow()
     invoice_status = "POSTED"
-    try:
-        _insert_invoice(conn, invoice_id, invoice, now, invoice_status)
-    except Exception as exc:
-        if "CHECK constraint failed" not in str(exc) and "Constraint Error" not in str(exc):
-            raise
-        invoice_status = "SENT"
-        _insert_invoice(conn, invoice_id, invoice, now, invoice_status)
+    _insert_invoice(conn, invoice_id, invoice, now, invoice_status)
     post_journal_entry(
         conn,
         entry_date=date.today(),
@@ -147,9 +150,12 @@ def get_invoice(conn: duckdb.DuckDBPyConnection, invoice_id: UUID) -> Invoice:
 
 def mark_paid(conn: duckdb.DuckDBPyConnection, invoice_id: UUID, payment_ref: str, paid_by: str) -> Invoice:
     invoice = _get_invoice(conn, invoice_id)
-    if invoice.status == "PAID":
+    current_status = _normalize_invoice_status(invoice.status)
+    if current_status == "PAID":
         return invoice
-    if invoice.status not in ("DRAFT", "POSTED", "SENT", "OVERDUE", "PARTIAL"):
+    if current_status in {"CANCELLED"}:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Cancelled invoices cannot be paid")
+    if current_status not in {"POSTED", "OVERDUE", "PARTIAL"}:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Invoice cannot be marked paid in its current status")
 
     bank_account_code = _bank_account_for_currency(invoice.currency)
@@ -184,7 +190,7 @@ def mark_paid(conn: duckdb.DuckDBPyConnection, invoice_id: UUID, payment_ref: st
         action="UPDATE",
         performed_by=paid_by,
         field_name="status",
-        old_value=invoice.status,
+        old_value=current_status,
         new_value="PAID",
         reason=f"Payment ref {payment_ref}",
     )
@@ -206,8 +212,8 @@ def get_aging_report(conn: duckdb.DuckDBPyConnection, as_of: date) -> AgingRepor
                 COUNT(*) AS count,
                 COALESCE(SUM(amount), 0) AS total_amount
             FROM invoices
-            -- Include all open invoices in aging: DRAFT, POSTED, SENT, OVERDUE (not PAID/CANCELLED/VOID)
-            WHERE status IN ('DRAFT', 'POSTED', 'SENT', 'OVERDUE', 'PARTIAL')
+            -- Include all open invoices in aging: DRAFT, POSTED, PARTIAL, OVERDUE
+            WHERE status IN ('DRAFT', 'POSTED', 'OVERDUE', 'PARTIAL')
             GROUP BY bucket
         )
         SELECT bucket, count, total_amount FROM open_invoices

@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import json
 from datetime import datetime, timezone
+from pathlib import Path
 from types import SimpleNamespace
 from uuid import UUID
 
@@ -25,9 +26,10 @@ def _csv_upload(content: str) -> UploadFile:
 
 
 @pytest.mark.asyncio
-async def test_import_csv_scores_and_routes_each_ai_risk_tier(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_import_csv_scores_and_routes_each_ai_risk_tier(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     conn = _conn()
     monkeypatch.setenv("JWT_SECRET", "test-secret")
+    monkeypatch.chdir(tmp_path)
 
     async def fake_score_transactions_batch(conn, txn_ids, publisher, settings):
         results = []
@@ -84,6 +86,10 @@ async def test_import_csv_scores_and_routes_each_ai_risk_tier(monkeypatch: pytes
 
     assert result.imported == 4
     assert result.skipped == 0
+    assert result.import_batch_id
+    assert result.parquet_rows == 4
+    assert result.parquet_path is not None
+    assert Path(result.parquet_path).exists()
     assert result.low_auto_approved == 1
     assert result.medium_finance_review == 1
     assert result.high_cfo_review == 1
@@ -103,6 +109,15 @@ async def test_import_csv_scores_and_routes_each_ai_risk_tier(monkeypatch: pytes
     assert routed["AUTOMED001"] == ("ON_HOLD", "UNDER_REVIEW", "IN_WORKLIST", "NOT_APPLICABLE", 0.85)
     assert routed["AUTOHIGH001"] == ("ON_HOLD", "UNDER_REVIEW", "CFO_REVIEW", "FLAGGED", 0.95)
     assert routed["AUTOCRIT001"] == ("ON_HOLD", "UNDER_REVIEW", "CFO_REVIEW", "FLAGGED", 0.99)
+
+    payload, classification = conn.execute(
+        "SELECT raw_payload, classification FROM transactions WHERE txn_ref = 'AUTOLOW001'"
+    ).fetchone()
+    payload_json = json.loads(payload)
+    assert classification == "TEST_IMPORT"
+    assert payload_json["source"] == "transaction_import_csv"
+    assert payload_json["import_batch_id"] == result.import_batch_id
+    assert payload_json["parquet_path"] == result.parquet_path
 
 
 def test_duplicate_txn_ref_gets_unique_import_suffix() -> None:
@@ -324,3 +339,92 @@ async def test_review_rejects_terminal_transactions() -> None:
                 current_user={"sub": "cfo@psp.vn", "role": "CFO"},
             )
         assert exc.value.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_delete_transaction_voids_row_instead_of_removing_it() -> None:
+    conn = _conn()
+    txn_id = _insert_review_candidate(conn, "VOID-ME-001", 0.20, "NONE", transaction_status="RECEIVED")
+
+    result = await transactions_api.delete_transaction(
+        transaction_id=txn_id,
+        reason="duplicate import",
+        conn=conn,
+        current_user={"sub": "finance@psp.vn", "role": "FINANCE"},
+    )
+
+    assert result == {"deleted": True}
+    row = conn.execute(
+        "SELECT transaction_status, workflow_status FROM transactions WHERE id = ?",
+        [txn_id],
+    ).fetchone()
+    assert row == ("VOIDED", "RESOLVED")
+    assert conn.execute("SELECT COUNT(*) FROM transactions WHERE id = ?", [txn_id]).fetchone()[0] == 1
+    event = conn.execute(
+        "SELECT event_type, old_status, new_status, performed_by FROM transaction_events WHERE transaction_id = ? ORDER BY created_at DESC LIMIT 1",
+        [txn_id],
+    ).fetchone()
+    assert event == ("VOID", "RECEIVED", "VOIDED", "finance@psp.vn")
+
+
+@pytest.mark.asyncio
+async def test_review_updates_same_row_without_reinsert() -> None:
+    conn = _conn()
+    txn_id = _insert_review_candidate(conn, "REVIEW-STABLE-001", 0.95, "CFO_REVIEW")
+    created_at = conn.execute("SELECT created_at FROM transactions WHERE id = ?", [txn_id]).fetchone()[0]
+
+    updated = await transactions_api.review_transaction(
+        transaction_id=txn_id,
+        payload=transactions_api.ReviewRequest(action="APPROVE", notes="stable row"),
+        conn=conn,
+        current_user={"sub": "cfo@psp.vn", "role": "CFO"},
+    )
+
+    assert str(updated["id"]) == txn_id
+    row = conn.execute(
+        "SELECT created_at, transaction_status, workflow_status FROM transactions WHERE id = ?",
+        [txn_id],
+    ).fetchone()
+    assert row == (created_at, "COMPLETED", "RESOLVED")
+    assert conn.execute("SELECT COUNT(*) FROM transactions WHERE id = ?", [txn_id]).fetchone()[0] == 1
+
+
+@pytest.mark.asyncio
+async def test_reverse_transaction_creates_reversal_and_marks_original() -> None:
+    conn = _conn()
+    txn_id = _insert_review_candidate(conn, "REVERSIBLE-001", 0.10, "RESOLVED", transaction_status="COMPLETED")
+
+    reversal = await transactions_api.reverse_transaction(
+        transaction_id=txn_id,
+        payload=transactions_api.TransactionReverseRequest(reason="manual reversal"),
+        conn=conn,
+        current_user={"sub": "finance@psp.vn", "role": "FINANCE"},
+    )
+
+    original = conn.execute(
+        "SELECT transaction_status, workflow_status FROM transactions WHERE id = ?",
+        [txn_id],
+    ).fetchone()
+    assert original == ("REVERSED", "RESOLVED")
+    assert reversal["txn_type"] == "REVERSAL"
+    assert reversal["original_txn_ref"] == "REVERSIBLE-001"
+    assert reversal["transaction_status"] == "REVERSED"
+    assert conn.execute("SELECT COUNT(*) FROM transactions").fetchone()[0] == 2
+
+
+@pytest.mark.asyncio
+async def test_transaction_timeline_returns_recorded_events() -> None:
+    conn = _conn()
+    txn_id = _insert_review_candidate(conn, "TIMELINE-001", 0.85, "IN_WORKLIST")
+
+    await transactions_api.review_transaction(
+        transaction_id=txn_id,
+        payload=transactions_api.ReviewRequest(action="REJECT", notes="escalate"),
+        conn=conn,
+        current_user={"sub": "chief@psp.vn", "role": "CHIEF_ACCOUNTANT"},
+    )
+
+    timeline = await transactions_api.get_transaction_timeline(transaction_id=txn_id, conn=conn)
+
+    assert len(timeline) >= 1
+    assert timeline[0].event_type == "REVIEW_REJECT"

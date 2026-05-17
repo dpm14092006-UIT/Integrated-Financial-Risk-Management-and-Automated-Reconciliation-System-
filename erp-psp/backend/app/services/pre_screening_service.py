@@ -304,7 +304,7 @@ def _check_velocity(
         """
         SELECT COUNT(*) FROM transactions
         WHERE currency = ? AND txn_date >= ?
-          AND transaction_status NOT IN ('VALIDATION_FAILED', 'BLOCKED')
+          AND transaction_status NOT IN ('CANCELLED', 'VOIDED', 'REVERSED')
         """,
         [currency, one_hour_ago],
     ).fetchone()[0]
@@ -315,7 +315,7 @@ def _check_velocity(
         """
         SELECT COUNT(*) FROM transactions
         WHERE currency = ? AND txn_date >= ?
-          AND transaction_status NOT IN ('VALIDATION_FAILED', 'BLOCKED')
+          AND transaction_status NOT IN ('CANCELLED', 'VOIDED', 'REVERSED')
         """,
         [currency, one_day_ago],
     ).fetchone()[0]
@@ -328,7 +328,7 @@ def _check_velocity(
             """
             SELECT COUNT(*) FROM transactions
             WHERE counterparty_account = ? AND txn_date >= ?
-              AND transaction_status NOT IN ('VALIDATION_FAILED', 'BLOCKED')
+              AND transaction_status NOT IN ('CANCELLED', 'VOIDED', 'REVERSED')
             """,
             [counterparty_account, one_hour_ago],
         ).fetchone()[0]
@@ -340,7 +340,7 @@ def _check_velocity(
             SELECT COUNT(*), COALESCE(SUM(amount), 0) FROM transactions
             WHERE counterparty_account = ? AND txn_date >= ?
               AND currency = ?
-              AND transaction_status NOT IN ('VALIDATION_FAILED', 'BLOCKED')
+              AND transaction_status NOT IN ('CANCELLED', 'VOIDED', 'REVERSED')
             """,
             [counterparty_account, one_day_ago, currency],
         ).fetchone()
@@ -358,7 +358,7 @@ def _check_velocity(
             SELECT COUNT(*), COALESCE(SUM(amount), 0) FROM transactions
             WHERE merchant_code = ? AND txn_date >= ?
               AND currency = ?
-              AND transaction_status NOT IN ('VALIDATION_FAILED', 'BLOCKED')
+              AND transaction_status NOT IN ('CANCELLED', 'VOIDED', 'REVERSED')
             """,
             [merchant_code, one_day_ago, currency],
         ).fetchone()
@@ -382,7 +382,7 @@ def _check_velocity(
               AND currency = 'VND'
               AND amount BETWEEN 250000000 AND 299999999
               AND txn_date >= ?
-              AND transaction_status NOT IN ('VALIDATION_FAILED', 'BLOCKED')
+              AND transaction_status NOT IN ('CANCELLED', 'VOIDED', 'REVERSED')
             """,
             [counterparty_account, one_day_ago],
         ).fetchone()[0]
@@ -401,7 +401,7 @@ def _check_velocity(
             JOIN transactions t1 ON t1.merchant_code = t2.merchant_code
             WHERE t1.counterparty_account = ?
               AND t2.txn_date >= ?
-              AND t2.transaction_status NOT IN ('VALIDATION_FAILED', 'BLOCKED')
+              AND t2.transaction_status NOT IN ('CANCELLED', 'VOIDED', 'REVERSED')
             """,
             [counterparty_account, seven_days_ago],
         ).fetchone()

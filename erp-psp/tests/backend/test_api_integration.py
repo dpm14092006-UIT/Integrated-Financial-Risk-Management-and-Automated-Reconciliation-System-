@@ -188,7 +188,7 @@ class TestArFrontendFlow:
         body = resp.json()
         assert "id" in body
         assert body["merchant_id"] == "MRC001"
-        assert body["status"] in ("SENT", "POSTED", "DRAFT")
+        assert body["status"] == "POSTED"
 
     def test_create_invoice_without_auth_returns_401(self, client):
         resp = client.post("/api/v1/invoices", json=self._invoice_payload())
@@ -317,7 +317,7 @@ class TestApFrontendFlow:
         )
         assert resp.status_code in (200, 201)
         body = resp.json()
-        assert body["status"] in ("DRAFT", "PENDING")
+        assert body["status"] == "DRAFT"
         assert body["created_by"] == "finance@psp.vn"
 
     def test_maker_cannot_approve_own_bill(self, client, finance_headers):

@@ -85,7 +85,7 @@ class TestInvoiceLifecycle:
             due_date=date(2026, 5, 30), description="E2E invoice",
             line_items=[{"item": "Fee", "amount": 10000000}],
         ))
-        assert inv.status in ("SENT", "POSTED")
+        assert inv.status == "POSTED"
 
         je_count = conn.execute(
             "SELECT COUNT(*) FROM journal_entries WHERE reference = ?",
@@ -108,7 +108,7 @@ class TestBillLifecycle:
             due_date=date(2026, 5, 30), bill_ref=f"E2E-BILL-{uuid4().hex[:6]}",
             category="BANK_FEE",
         ))
-        assert bill.status in ("DRAFT", "PENDING")
+        assert bill.status == "DRAFT"
 
         approved = approve_bill(conn, bill.id, approver_id="finance@psp.vn")
         assert approved.status in ("APPROVED", "POSTED")

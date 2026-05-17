@@ -277,7 +277,7 @@ def create_all_tables(conn: duckdb.DuckDBPyConnection) -> None:
             counterparty_account VARCHAR,
             merchant_code VARCHAR,
             transaction_status VARCHAR NOT NULL DEFAULT 'RECEIVED'
-                CHECK (transaction_status IN ('RECEIVED', 'VALIDATING', 'VALIDATION_FAILED', 'VALIDATED', 'PRE_SCREENING', 'BLOCKED', 'PROCESSING', 'ON_HOLD', 'COMPLETED', 'FAILED', 'CLOSED')),
+                CHECK (transaction_status IN ('RECEIVED', 'VALIDATED', 'ON_HOLD', 'COMPLETED', 'CANCELLED', 'REVERSED', 'VOIDED')),
             ledger_status VARCHAR NOT NULL DEFAULT 'NONE'
                 CHECK (ledger_status IN ('NONE', 'DRAFT', 'PENDING_APPROVAL', 'POSTED', 'REVERSED', 'REJECTED')),
             risk_status VARCHAR NOT NULL DEFAULT 'UNSCORED'
@@ -298,6 +298,21 @@ def create_all_tables(conn: duckdb.DuckDBPyConnection) -> None:
         )
         """,
         "COMMENT ON TABLE transactions IS 'Append-only payment transactions with separate status fields for each lifecycle domain. txn_type CHARGEBACK/REFUND/REVERSAL references original_txn_ref.'",
+        """
+        CREATE TABLE IF NOT EXISTS transaction_events (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            transaction_id UUID NOT NULL,
+            event_type VARCHAR NOT NULL
+                CHECK (event_type IN ('CREATE', 'UPDATE', 'REVIEW_APPROVE', 'REVIEW_REJECT', 'VOID', 'REVERSE')),
+            old_status VARCHAR,
+            new_status VARCHAR,
+            performed_by VARCHAR NOT NULL,
+            reason VARCHAR,
+            metadata VARCHAR NOT NULL DEFAULT '{}',
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_transaction_events_txn_created ON transaction_events (transaction_id, created_at)",
 
         # ── BANK STATEMENTS ───────────────────────────────────────────────────
         """
@@ -806,7 +821,7 @@ def create_all_tables(conn: duckdb.DuckDBPyConnection) -> None:
             description VARCHAR NOT NULL,
             line_items VARCHAR NOT NULL DEFAULT '[]',
             status VARCHAR NOT NULL DEFAULT 'DRAFT'
-                CHECK (status IN ('DRAFT', 'POSTED', 'SENT', 'PARTIAL', 'PAID', 'OVERDUE', 'CANCELLED', 'VOID')),
+                CHECK (status IN ('DRAFT', 'POSTED', 'PARTIAL', 'PAID', 'OVERDUE', 'CANCELLED')),
             payment_ref VARCHAR,
             paid_at TIMESTAMPTZ,
             created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -825,8 +840,8 @@ def create_all_tables(conn: duckdb.DuckDBPyConnection) -> None:
             due_date DATE NOT NULL,
             bill_ref VARCHAR UNIQUE NOT NULL,
             category VARCHAR NOT NULL,
-            status VARCHAR NOT NULL DEFAULT 'PENDING'
-                CHECK (status IN ('DRAFT', 'APPROVED', 'POSTED', 'PARTIAL', 'PAID', 'CANCELLED', 'PENDING', 'VOID')),
+            status VARCHAR NOT NULL DEFAULT 'DRAFT'
+                CHECK (status IN ('DRAFT', 'APPROVED', 'POSTED', 'PARTIAL', 'PAID', 'CANCELLED')),
             approved_by VARCHAR,
             approved_at TIMESTAMPTZ,
             paid_at TIMESTAMPTZ,
@@ -908,8 +923,12 @@ def create_all_tables(conn: duckdb.DuckDBPyConnection) -> None:
             raise
 
     _ensure_audit_trail_action_constraint(conn)
+    _ensure_transaction_lifecycle_tables(conn)
+    _ensure_invoice_lifecycle_constraint(conn)
+    _ensure_bill_lifecycle_constraint(conn)
     conn.execute("CREATE INDEX IF NOT EXISTS idx_audit_trail_entity ON audit_trail (entity_type, entity_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_audit_trail_performed_at ON audit_trail (performed_at)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_transaction_events_txn_created ON transaction_events (transaction_id, created_at)")
 
 
 def _ensure_audit_trail_action_constraint(conn: duckdb.DuckDBPyConnection) -> None:
@@ -957,6 +976,214 @@ def _ensure_audit_trail_action_constraint(conn: duckdb.DuckDBPyConnection) -> No
     )
     conn.execute("DROP TABLE audit_trail")
     conn.execute("ALTER TABLE audit_trail__new RENAME TO audit_trail")
+
+
+def _ensure_transaction_lifecycle_tables(conn: duckdb.DuckDBPyConnection) -> None:
+    rows = conn.execute(
+        """
+        SELECT constraint_text
+        FROM duckdb_constraints()
+        WHERE table_name = 'transactions'
+          AND constraint_type = 'CHECK'
+          AND constraint_text LIKE '%transaction_status%'
+        """
+    ).fetchall()
+    if rows and all("VOIDED" in (row[0] or "") and "REVERSED" in (row[0] or "") for row in rows):
+        return
+
+    conn.execute(
+        """
+        CREATE TABLE transactions__new (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            txn_ref VARCHAR UNIQUE NOT NULL,
+            txn_date TIMESTAMPTZ NOT NULL,
+            value_date DATE,
+            amount DECIMAL(38, 6) NOT NULL,
+            currency VARCHAR NOT NULL,
+            channel VARCHAR NOT NULL CHECK (channel IN ('FIAT', 'EWALLET', 'CRYPTO')),
+            direction VARCHAR NOT NULL CHECK (direction IN ('INBOUND', 'OUTBOUND')),
+            txn_type VARCHAR NOT NULL DEFAULT 'NORMAL'
+                CHECK (txn_type IN ('NORMAL', 'CHARGEBACK', 'REFUND', 'REVERSAL', 'SETTLEMENT', 'FEE')),
+            original_txn_ref VARCHAR,
+            counterparty_bank VARCHAR,
+            counterparty_account VARCHAR,
+            merchant_code VARCHAR,
+            transaction_status VARCHAR NOT NULL DEFAULT 'RECEIVED'
+                CHECK (transaction_status IN ('RECEIVED', 'VALIDATED', 'ON_HOLD', 'COMPLETED', 'CANCELLED', 'REVERSED', 'VOIDED')),
+            ledger_status VARCHAR NOT NULL DEFAULT 'NONE'
+                CHECK (ledger_status IN ('NONE', 'DRAFT', 'PENDING_APPROVAL', 'POSTED', 'REVERSED', 'REJECTED')),
+            risk_status VARCHAR NOT NULL DEFAULT 'UNSCORED'
+                CHECK (risk_status IN ('UNSCORED', 'PRE_SCREENING', 'BLOCKED', 'CLEARED', 'ML_SCORING', 'SCORED', 'FALLBACK_SCORED', 'UNDER_REVIEW', 'REVIEWED')),
+            workflow_status VARCHAR NOT NULL DEFAULT 'NONE'
+                CHECK (workflow_status IN ('NONE', 'AUTO_PROCESSED', 'IN_WORKLIST', 'ASSIGNED', 'IN_PROGRESS', 'ESCALATED', 'CFO_REVIEW', 'RESOLVED')),
+            compliance_status VARCHAR NOT NULL DEFAULT 'NOT_APPLICABLE'
+                CHECK (compliance_status IN ('NOT_APPLICABLE', 'FLAGGED', 'UNDER_INVESTIGATION', 'CLEARED', 'STR_DRAFTED', 'STR_PENDING_REVIEW', 'STR_APPROVED', 'STR_SUBMITTED', 'STR_ACKNOWLEDGED')),
+            classification VARCHAR,
+            pre_screen_result VARCHAR,
+            risk_score DOUBLE,
+            risk_reason_codes VARCHAR,
+            sla_deadline TIMESTAMPTZ,
+            assigned_to VARCHAR,
+            raw_payload VARCHAR,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            company_code VARCHAR(20) DEFAULT 'PSP_VN',
+            business_area VARCHAR(20) DEFAULT 'PAYMENTS',
+            CHECK (amount >= 0)
+        )
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO transactions__new (
+            id, txn_ref, txn_date, value_date, amount, currency, channel, direction, txn_type,
+            original_txn_ref, counterparty_bank, counterparty_account, merchant_code,
+            transaction_status, ledger_status, risk_status, workflow_status, compliance_status,
+            classification, pre_screen_result, risk_score, risk_reason_codes,
+            sla_deadline, assigned_to, raw_payload, created_at, company_code, business_area
+        )
+        SELECT
+            id, txn_ref, txn_date, value_date, amount, currency, channel, direction, txn_type,
+            original_txn_ref, counterparty_bank, counterparty_account, merchant_code,
+            CASE
+                WHEN transaction_status IN ('COMPLETED', 'CLOSED') THEN 'COMPLETED'
+                WHEN transaction_status = 'VALIDATED' THEN 'VALIDATED'
+                WHEN transaction_status IN ('ON_HOLD', 'PRE_SCREENING', 'BLOCKED', 'PROCESSING') THEN 'ON_HOLD'
+                WHEN transaction_status IN ('FAILED', 'VALIDATION_FAILED') THEN 'CANCELLED'
+                WHEN transaction_status IN ('VOIDED', 'VOID') THEN 'VOIDED'
+                WHEN transaction_status = 'REVERSED' THEN 'REVERSED'
+                ELSE 'RECEIVED'
+            END AS transaction_status,
+            ledger_status, risk_status, workflow_status, compliance_status,
+            classification, pre_screen_result, risk_score, risk_reason_codes,
+            sla_deadline, assigned_to, raw_payload, created_at,
+            COALESCE(company_code, 'PSP_VN'), COALESCE(business_area, 'PAYMENTS')
+        FROM transactions
+        """
+    )
+    conn.execute("DROP TABLE transactions")
+    conn.execute("ALTER TABLE transactions__new RENAME TO transactions")
+
+
+def _ensure_invoice_lifecycle_constraint(conn: duckdb.DuckDBPyConnection) -> None:
+    rows = conn.execute(
+        """
+        SELECT constraint_text
+        FROM duckdb_constraints()
+        WHERE table_name = 'invoices'
+          AND constraint_type = 'CHECK'
+          AND constraint_text LIKE '%status%'
+        """
+    ).fetchall()
+    if rows and all("SENT" not in (row[0] or "") and "VOID" not in (row[0] or "") for row in rows):
+        return
+
+    conn.execute(
+        """
+        CREATE TABLE invoices__new (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            invoice_ref VARCHAR,
+            merchant_id VARCHAR NOT NULL,
+            merchant VARCHAR,
+            amount DECIMAL(38, 6) NOT NULL,
+            currency VARCHAR NOT NULL DEFAULT 'VND',
+            due_date DATE NOT NULL,
+            description VARCHAR NOT NULL,
+            line_items VARCHAR NOT NULL DEFAULT '[]',
+            status VARCHAR NOT NULL DEFAULT 'DRAFT'
+                CHECK (status IN ('DRAFT', 'POSTED', 'PARTIAL', 'PAID', 'OVERDUE', 'CANCELLED')),
+            payment_ref VARCHAR,
+            paid_at TIMESTAMPTZ,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            company_code VARCHAR(20) DEFAULT 'PSP_VN',
+            business_area VARCHAR(20) DEFAULT 'PAYMENTS',
+            customer_id VARCHAR(40),
+            CHECK (amount >= 0)
+        )
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO invoices__new (
+            id, invoice_ref, merchant_id, merchant, amount, currency, due_date, description, line_items,
+            status, payment_ref, paid_at, created_at, company_code, business_area, customer_id
+        )
+        SELECT
+            id, invoice_ref, merchant_id, merchant, amount, currency, due_date, description, line_items,
+            CASE
+                WHEN status = 'SENT' THEN 'POSTED'
+                WHEN status = 'VOID' THEN 'CANCELLED'
+                ELSE status
+            END,
+            payment_ref, paid_at, created_at, COALESCE(company_code, 'PSP_VN'),
+            COALESCE(business_area, 'PAYMENTS'), customer_id
+        FROM invoices
+        """
+    )
+    conn.execute("DROP TABLE invoices")
+    conn.execute("ALTER TABLE invoices__new RENAME TO invoices")
+
+
+def _ensure_bill_lifecycle_constraint(conn: duckdb.DuckDBPyConnection) -> None:
+    rows = conn.execute(
+        """
+        SELECT constraint_text
+        FROM duckdb_constraints()
+        WHERE table_name = 'bills'
+          AND constraint_type = 'CHECK'
+          AND constraint_text LIKE '%status%'
+        """
+    ).fetchall()
+    if rows and all("PENDING" not in (row[0] or "") and "VOID" not in (row[0] or "") for row in rows):
+        return
+
+    conn.execute(
+        """
+        CREATE TABLE bills__new (
+            id UUID PRIMARY KEY DEFAULT uuid(),
+            vendor_id VARCHAR NOT NULL,
+            vendor_name VARCHAR NOT NULL,
+            amount DECIMAL(38, 6) NOT NULL,
+            currency VARCHAR NOT NULL DEFAULT 'VND',
+            due_date DATE NOT NULL,
+            bill_ref VARCHAR UNIQUE NOT NULL,
+            category VARCHAR NOT NULL,
+            status VARCHAR NOT NULL DEFAULT 'DRAFT'
+                CHECK (status IN ('DRAFT', 'APPROVED', 'POSTED', 'PARTIAL', 'PAID', 'CANCELLED')),
+            approved_by VARCHAR,
+            approved_at TIMESTAMPTZ,
+            paid_at TIMESTAMPTZ,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            company_code VARCHAR(20) DEFAULT 'PSP_VN',
+            business_area VARCHAR(20) DEFAULT 'PAYMENTS',
+            vendor_account_id VARCHAR(40),
+            created_by VARCHAR DEFAULT 'system',
+            paid_by VARCHAR,
+            CHECK (amount >= 0)
+        )
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO bills__new (
+            id, vendor_id, vendor_name, amount, currency, due_date, bill_ref, category, status,
+            approved_by, approved_at, paid_at, created_at, company_code, business_area,
+            vendor_account_id, created_by, paid_by
+        )
+        SELECT
+            id, vendor_id, vendor_name, amount, currency, due_date, bill_ref, category,
+            CASE
+                WHEN status = 'PENDING' AND approved_by IS NOT NULL THEN 'APPROVED'
+                WHEN status = 'PENDING' THEN 'DRAFT'
+                WHEN status = 'VOID' THEN 'CANCELLED'
+                ELSE status
+            END,
+            approved_by, approved_at, paid_at, created_at, COALESCE(company_code, 'PSP_VN'),
+            COALESCE(business_area, 'PAYMENTS'), vendor_account_id, COALESCE(created_by, 'system'), paid_by
+        FROM bills
+        """
+    )
+    conn.execute("DROP TABLE bills")
+    conn.execute("ALTER TABLE bills__new RENAME TO bills")
 
 
 def run_migrations(conn: duckdb.DuckDBPyConnection) -> None:

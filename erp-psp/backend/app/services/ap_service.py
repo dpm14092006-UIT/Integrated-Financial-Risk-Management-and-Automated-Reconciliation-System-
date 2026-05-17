@@ -151,19 +151,22 @@ def _insert_bill(
     )
 
 
+def _normalize_bill_status(status: str | None, *, approved_by: str | None = None) -> str:
+    normalized = (status or "DRAFT").upper()
+    if normalized == "PENDING":
+        return "APPROVED" if approved_by else "DRAFT"
+    if normalized == "VOID":
+        return "CANCELLED"
+    return normalized
+
+
 def create_bill(conn: duckdb.DuckDBPyConnection, bill: BillCreate, *, created_by: str = "system") -> Bill:
     # Validate vendor FK against vendor_master (application-enforced; DuckDB has no FK)
     _validate_vendor(conn, bill.vendor_id)
     bill_id = uuid4()
     bill_status = "DRAFT"
     created_at = utcnow()
-    try:
-        _insert_bill(conn, bill_id, bill, created_at, bill_status, created_by)
-    except Exception as exc:
-        if "CHECK constraint failed" not in str(exc) and "Constraint Error" not in str(exc):
-            raise
-        bill_status = "PENDING"
-        _insert_bill(conn, bill_id, bill, created_at, bill_status, created_by)
+    _insert_bill(conn, bill_id, bill, created_at, bill_status, created_by)
     audit_service.log(
         conn,
         entity_type="bill",
@@ -211,9 +214,10 @@ def list_bills(conn: duckdb.DuckDBPyConnection, offset: int = 0, limit: int = 10
 
 def approve_bill(conn: duckdb.DuckDBPyConnection, bill_id: UUID, approver_id: str, *, approver_role: str | None = None) -> Bill:
     bill = _get_bill(conn, bill_id)
-    if bill.status in {"APPROVED", "POSTED"}:
+    current_status = _normalize_bill_status(bill.status, approved_by=bill.approved_by)
+    if current_status in {"APPROVED", "POSTED"}:
         return bill
-    if bill.status not in {"DRAFT", "PENDING"}:
+    if current_status != "DRAFT":
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Only DRAFT bills can be approved")
     if bill.created_by and approver_id == bill.created_by:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Maker-checker violation: bill creator cannot approve the bill")
@@ -242,19 +246,10 @@ def approve_bill(conn: duckdb.DuckDBPyConnection, bill_id: UUID, approver_id: st
         auto_post=True,
     )
     posted_status = "POSTED"
-    try:
-        conn.execute(
-            "UPDATE bills SET status = ?, approved_by = ?, approved_at = ? WHERE id = ?",
-            [posted_status, approver_id, utcnow(), bill_id],
-        )
-    except Exception as exc:
-        if "CHECK constraint failed" not in str(exc) and "Constraint Error" not in str(exc):
-            raise
-        posted_status = "APPROVED"
-        conn.execute(
-            "UPDATE bills SET status = ?, approved_by = ?, approved_at = ? WHERE id = ?",
-            [posted_status, approver_id, utcnow(), bill_id],
-        )
+    conn.execute(
+        "UPDATE bills SET status = ?, approved_by = ?, approved_at = ? WHERE id = ?",
+        [posted_status, approver_id, utcnow(), bill_id],
+    )
     audit_service.log(
         conn,
         entity_type="bill",
@@ -262,7 +257,7 @@ def approve_bill(conn: duckdb.DuckDBPyConnection, bill_id: UUID, approver_id: st
         action="APPROVE",
         performed_by=approver_id,
         field_name="status",
-        old_value=bill.status,
+        old_value=current_status,
         new_value=posted_status,
     )
     return _get_bill(conn, bill_id)
@@ -270,9 +265,12 @@ def approve_bill(conn: duckdb.DuckDBPyConnection, bill_id: UUID, approver_id: st
 
 def mark_bill_paid(conn: duckdb.DuckDBPyConnection, bill_id: UUID, paid_by: str, *, payer_role: str | None = None) -> Bill:
     bill = _get_bill(conn, bill_id)
-    if bill.status == "PAID":
+    current_status = _normalize_bill_status(bill.status, approved_by=bill.approved_by)
+    if current_status == "PAID":
         return bill
-    if bill.status not in {"APPROVED", "POSTED"}:
+    if current_status == "CANCELLED":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Cancelled bills cannot be paid")
+    if current_status not in {"POSTED", "PARTIAL"}:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Only POSTED bills can be paid")
     approval_level = get_approval_level(conn, entity_type="BILL_PAYMENT", amount=bill.amount, currency=bill.currency)
     _ensure_ap_payment_role(approval_level, payer_role)
@@ -308,7 +306,7 @@ def mark_bill_paid(conn: duckdb.DuckDBPyConnection, bill_id: UUID, paid_by: str,
         action="UPDATE",
         performed_by=paid_by,
         field_name="status",
-        old_value=bill.status,
+        old_value=current_status,
         new_value="PAID",
         reason=f"Payment ref {bill.bill_ref}",
     )
@@ -322,7 +320,7 @@ def get_payment_forecast(conn: duckdb.DuckDBPyConnection, days: int = 30) -> Pay
         """
         SELECT due_date, COALESCE(SUM(amount), 0) AS expected_outflow
         FROM bills
-        WHERE status IN ('DRAFT', 'PENDING', 'APPROVED', 'POSTED', 'PARTIAL')
+        WHERE status IN ('DRAFT', 'APPROVED', 'POSTED', 'PARTIAL')
           AND due_date BETWEEN ? AND ?
         GROUP BY due_date
         ORDER BY due_date ASC
